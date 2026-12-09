@@ -1,0 +1,452 @@
+from __future__ import annotations
+
+import asyncio
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import WebSocket
+
+from ..config import (
+    AppSettings,
+    detect_agy_binary,
+    detect_claude_binary,
+    detect_codex_binary,
+    detect_cursor_agent_binary,
+    detect_cursor_ide_binary,
+)
+from ..database import Database
+from ..git_tools import kill_process_tree_windows
+from .cli_runners import run_cli_engine
+from .qwen_runner import fetch_lm_studio_models, run_qwen_agent
+
+
+@dataclass
+class ActiveRun:
+    run_id: str
+    task_id: str
+    engine: str
+    asyncio_task: Optional[asyncio.Task[Any]] = None
+    pids: list[int] = field(default_factory=list)
+
+
+class RunManager:
+    def __init__(self, db: Database, settings: AppSettings) -> None:
+        self.db = db
+        self.settings = settings
+        self._connections: set[WebSocket] = set()
+        self._active_runs: dict[str, ActiveRun] = {}
+        self._approval_Waiters: dict[str, asyncio.Future[tuple[bool, str]]] = {}
+
+    def refresh_settings_from_db(self) -> None:
+        stored = self.db.get_settings_dict()
+        if "lm_studio_url" in stored and stored["lm_studio_url"].strip():
+            self.settings.lm_studio_url = stored["lm_studio_url"].strip()
+        if "lm_studio_api_key" in stored:
+            self.settings.lm_studio_api_key = stored["lm_studio_api_key"].strip()
+        if "default_qwen_model" in stored:
+            self.settings.default_qwen_model = stored["default_qwen_model"].strip()
+        if "agy_bin" in stored:
+            self.settings.agy_bin = stored["agy_bin"].strip() or detect_agy_binary()
+        if "cursor_agent_bin" in stored:
+            self.settings.cursor_agent_bin = stored["cursor_agent_bin"].strip() or detect_cursor_agent_binary()
+        if "cursor_ide_bin" in stored:
+            self.settings.cursor_ide_bin = stored["cursor_ide_bin"].strip() or detect_cursor_ide_binary()
+        if "claude_bin" in stored:
+            self.settings.claude_bin = stored["claude_bin"].strip() or detect_claude_binary()
+        if "codex_bin" in stored:
+            self.settings.codex_bin = stored["codex_bin"].strip() or detect_codex_binary()
+        if "antigravity_ls_address" in stored:
+            self.settings.antigravity_ls_address = stored["antigravity_ls_address"].strip()
+        if "antigravity_csrf_token" in stored:
+            self.settings.antigravity_csrf_token = stored["antigravity_csrf_token"].strip()
+
+    async def connect_ws(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self._connections.add(ws)
+
+    def disconnect_ws(self, ws: WebSocket) -> None:
+        self._connections.discard(ws)
+
+    async def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
+        if not self._connections:
+            return
+        packet = {"type": event_type, "data": payload}
+        stale: list[WebSocket] = []
+        for ws in list(self._connections):
+            try:
+                await ws.send_json(packet)
+            except Exception:
+                stale.append(ws)
+        for ws in stale:
+            self._connections.discard(ws)
+
+    def is_task_running(self, task_id: str) -> bool:
+        return task_id in self._active_runs
+
+    async def get_diagnostics(self) -> dict[str, Any]:
+        self.refresh_settings_from_db()
+        lm_status = await fetch_lm_studio_models(self.settings.lm_studio_url, self.settings.lm_studio_api_key)
+        return {
+            "antigravity": {
+                "available": bool(self.settings.agy_bin or self.settings.antigravity_ls_address),
+                "agy_bin": self.settings.agy_bin or "",
+                "ls_connected": bool(self.settings.antigravity_ls_address and self.settings.antigravity_csrf_token),
+            },
+            "cursor": {
+                "available": bool(self.settings.cursor_agent_bin),
+                "cursor_agent_bin": self.settings.cursor_agent_bin or "",
+                "cursor_ide_bin": self.settings.cursor_ide_bin or "",
+            },
+            "claude": {
+                "available": bool(self.settings.claude_bin),
+                "bin": self.settings.claude_bin or "",
+            },
+            "codex": {
+                "available": bool(self.settings.codex_bin),
+                "bin": self.settings.codex_bin or "",
+            },
+            "qwen": {
+                "available": bool(lm_status.get("online")),
+                "url": lm_status.get("url") or self.settings.lm_studio_url,
+                "models": lm_status.get("models", []),
+                "recommended": self.settings.default_qwen_model or lm_status.get("recommended", ""),
+                "error": lm_status.get("error", ""),
+            },
+        }
+
+    def _resolve_task_work_dirs(self, project: dict[str, Any], task: dict[str, Any], agent: dict[str, Any]) -> list[str]:
+        proj_root = Path(project["path"]).resolve()
+        raw_dirs: list[str] = task.get("work_dirs") or agent.get("work_dirs") or []
+        if not raw_dirs:
+            base = [str(proj_root)]
+            for extra in project.get("extra_dirs") or []:
+                p = Path(extra)
+                resolved = p.resolve() if p.is_absolute() else (proj_root / p).resolve()
+                if resolved.is_dir() and str(resolved) not in base:
+                    base.append(str(resolved))
+            return base
+
+        resolved_list: list[str] = []
+        for d in raw_dirs:
+            p = Path(d.strip())
+            cand = p.resolve() if p.is_absolute() else (proj_root / p).resolve()
+            if not cand.is_dir():
+                raise ValueError(f"Указанная рабочая папка не найдена: {d}")
+            if str(cand) not in resolved_list:
+                resolved_list.append(str(cand))
+        return resolved_list or [str(proj_root)]
+
+    def _build_skills_block(self, task: dict[str, Any], agent: dict[str, Any]) -> str:
+        combined_ids = list(dict.fromkeys((agent.get("skill_ids") or []) + (task.get("skill_ids") or [])))
+        skills = self.db.get_skills_by_ids(combined_ids)
+        if not skills:
+            return ""
+        chunks = ["### Подключённые скиллы (Skills — обязательно учитывай и применяй эти правила):"]
+        for idx, sk in enumerate(skills, start=1):
+            chunks.append(
+                f"#### {idx}. {sk['name']} [{sk['category']}]\n"
+                + (f"*{sk['description']}*\n" if sk.get("description") else "")
+                + f"{sk['instructions']}"
+            )
+        return "\n\n".join(chunks)
+
+    def _build_cli_prompt(
+        self,
+        task: dict[str, Any],
+        agent: dict[str, Any],
+        user_prompt: str,
+        work_dirs: list[str],
+        skills_block: str,
+    ) -> str:
+        parts: list[str] = []
+        if agent.get("system_prompt"):
+            parts.append(f"Роль и инструкции:\n{agent['system_prompt']}")
+        if skills_block:
+            parts.append(skills_block)
+        dirs_str = "\n".join(f"- {d}" for d in work_dirs)
+        parts.append(f"Целевые рабочие папки для выполнения задачи:\n{dirs_str}")
+        parts.append(f"Задача: {task['title']}")
+        if task.get("description"):
+            parts.append(f"Описание задачи:\n{task['description']}")
+        if task.get("handoff_brief"):
+            parts.append(f"Техническое задание / Бриф (Handoff Brief):\n{task['handoff_brief']}")
+
+        recent = self.db.list_messages(task["id"])[-6:]
+        if len(recent) > 1:
+            hist = "\n".join(
+                f"[{m['sender_name'] or m['sender_type']}]: {m['content'][:800]}"
+                for m in recent[:-1]
+                if m["sender_type"] in ("user", "agent")
+            )
+            if hist:
+                parts.append(f"Контекст предыдущих сообщений по карточке:\n{hist}")
+
+        parts.append(f"Текущий запрос:\n{user_prompt}")
+        return "\n\n---\n\n".join(parts)
+
+    def _build_qwen_messages(self, task: dict[str, Any], user_prompt: str) -> list[dict[str, str]]:
+        msgs: list[dict[str, str]] = []
+        context_header = f"Карточка задачи: {task['title']}"
+        if task.get("description"):
+            context_header += f"\nОписание:\n{task['description']}"
+        if task.get("handoff_brief"):
+            context_header += f"\n\nТЗ от Архитектора:\n{task['handoff_brief']}"
+
+        history = self.db.list_messages(task["id"])[-10:]
+        injected_header = False
+        for m in history:
+            if m["sender_type"] == "user":
+                content = f"{context_header}\n\n{m['content']}" if not injected_header else m["content"]
+                injected_header = True
+                if msgs and msgs[-1]["role"] == "user":
+                    msgs[-1]["content"] += f"\n\n{m['content']}"
+                else:
+                    msgs.append({"role": "user", "content": content})
+            elif m["sender_type"] == "agent":
+                # Skip placeholder/empty messages from aborted runs
+                if m["content"].strip().startswith("*(Достигнут лимит шагов"):
+                    continue
+                if msgs and msgs[-1]["role"] == "assistant":
+                    msgs[-1]["content"] += f"\n\n{m['content'][:6000]}"
+                else:
+                    msgs.append({"role": "assistant", "content": m["content"][:6000]})
+
+        if not msgs:
+            msgs.append({"role": "user", "content": f"{context_header}\n\n{user_prompt}"})
+        return msgs
+
+    async def start_run(self, task_id: str, prompt: str, override_agent_id: Optional[str] = None) -> dict[str, Any]:
+        self.refresh_settings_from_db()
+        if task_id in self._active_runs:
+            raise ValueError("По этой задаче уже выполняется запуск агента.")
+
+        task = self.db.get_task(task_id)
+        if not task:
+            raise ValueError("Задача не найдена.")
+
+        project = self.db.get_project(task["project_id"])
+        if not project:
+            raise ValueError("Проект задачи не найден.")
+
+        project_path = project["path"]
+        if not Path(project_path).is_dir():
+            raise ValueError(f"Папка проекта не существует: {project_path}")
+
+        agent_id = override_agent_id or task.get("agent_id")
+        if not agent_id:
+            raise ValueError("Назначьте агента на карточку перед запуском.")
+
+        agent = self.db.get_agent(agent_id)
+        if not agent:
+            raise ValueError("Выбранный агент не найден.")
+
+        if override_agent_id and override_agent_id != task.get("agent_id"):
+            task = self.db.update_task(task_id, {"agent_id": override_agent_id}) or task
+
+        work_dirs = self._resolve_task_work_dirs(project, task, agent)
+        skills_block = self._build_skills_block(task, agent)
+
+        run_id = f"run-{uuid.uuid4().hex[:8]}"
+        user_msg = self.db.add_message(
+            task_id=task_id,
+            sender_type="user",
+            sender_name="Вы",
+            content=prompt,
+            run_id=run_id,
+        )
+        await self.broadcast("message_added", {"task_id": task_id, "message": user_msg})
+
+        updated_task = self.db.update_task(
+            task_id,
+            {"status": "in_progress", "active_run_id": run_id, "blocked_reason": ""},
+        )
+        await self.broadcast("task_updated", {"task": updated_task})
+
+        active = ActiveRun(run_id=run_id, task_id=task_id, engine=agent["engine"])
+        self._active_runs[task_id] = active
+
+        async def _runner_coro() -> None:
+            async def on_event(ev_type: str, data: dict[str, Any]) -> None:
+                await self.broadcast(
+                    f"run_{ev_type}",
+                    {"task_id": task_id, "run_id": run_id, "engine": agent["engine"], **data},
+                )
+
+            async def request_approval(tool_name: str, summary: str, payload: dict[str, Any]) -> tuple[bool, str]:
+                appr = self.db.create_approval(
+                    task_id=task_id,
+                    run_id=run_id,
+                    engine=agent["engine"],
+                    tool_name=tool_name,
+                    summary=summary,
+                    payload=payload,
+                )
+                paused_task = self.db.update_task(
+                    task_id,
+                    {"status": "waiting_approval", "blocked_reason": summary},
+                )
+                await self.broadcast("task_updated", {"task": paused_task})
+                await self.broadcast("approval_requested", {"task_id": task_id, "approval": appr})
+
+                loop = asyncio.get_running_loop()
+                fut: asyncio.Future[tuple[bool, str]] = loop.create_future()
+                self._approval_Waiters[appr["id"]] = fut
+                try:
+                    approved, note = await fut
+                finally:
+                    self._approval_Waiters.pop(appr["id"], None)
+
+                resumed_task = self.db.update_task(
+                    task_id,
+                    {
+                        "status": "in_progress",
+                        "blocked_reason": "" if approved else f"Отклонено: {summary}",
+                    },
+                )
+                await self.broadcast("task_updated", {"task": resumed_task})
+                return approved, note
+
+            try:
+                perm_mode = task.get("permission_mode") or agent.get("permission_mode") or "ask_approval"
+                engine = agent["engine"]
+                new_session_id = task.get("external_session_id", "")
+                msg_meta: dict[str, Any] = {}
+
+                if engine == "qwen":
+                    qwen_model = agent.get("model") or self.settings.default_qwen_model
+                    qwen_msgs = self._build_qwen_messages(task, prompt)
+                    reply_text, executed_tools = await run_qwen_agent(
+                        base_url=self.settings.lm_studio_url,
+                        api_key=self.settings.lm_studio_api_key,
+                        model=qwen_model,
+                        system_prompt=agent.get("system_prompt", ""),
+                        conversation_messages=qwen_msgs,
+                        project_path=project_path,
+                        work_dirs=work_dirs,
+                        skills_block=skills_block,
+                        permission_mode=perm_mode,
+                        on_event=on_event,
+                        request_approval=request_approval,
+                    )
+                    if executed_tools:
+                        msg_meta["tools"] = executed_tools
+                elif engine in ("antigravity", "cursor"):
+                    binary = self.settings.agy_bin if engine == "antigravity" else self.settings.cursor_agent_bin
+                    full_prompt = self._build_cli_prompt(task, agent, prompt, work_dirs, skills_block)
+                    reply_text, new_session_id = await run_cli_engine(
+                        engine=engine,
+                        binary=binary,
+                        prompt=full_prompt,
+                        task_title=task["title"],
+                        project_path=project_path,
+                        work_dirs=work_dirs,
+                        permission_mode=perm_mode,
+                        model=agent.get("model", ""),
+                        session_id=new_session_id,
+                        extra_args=agent.get("extra_args", ""),
+                        ls_address=self.settings.antigravity_ls_address,
+                        csrf_token=self.settings.antigravity_csrf_token,
+                        on_event=on_event,
+                        request_approval=request_approval,
+                        register_pid=lambda pid: active.pids.append(pid),
+                    )
+                else:
+                    raise RuntimeError(f"Неподдерживаемый движок агента: {engine}")
+
+                agent_msg = self.db.add_message(
+                    task_id=task_id,
+                    sender_type="agent",
+                    sender_name=agent["name"],
+                    engine=engine,
+                    content=reply_text,
+                    run_id=run_id,
+                    metadata=msg_meta,
+                )
+                await self.broadcast("message_added", {"task_id": task_id, "message": agent_msg})
+
+                update_fields: dict[str, Any] = {
+                    "status": "review",
+                    "active_run_id": "",
+                }
+                if new_session_id:
+                    update_fields["external_session_id"] = new_session_id
+                # Auto-populate handoff brief when specialist/architect produces a brief/plan
+                if agent.get("role") in ("architect", "seo", "marketer", "web_designer") and reply_text and not task.get("handoff_brief"):
+                    update_fields["handoff_brief"] = reply_text[:6000]
+
+                done_task = self.db.update_task(task_id, update_fields)
+                await self.broadcast("task_updated", {"task": done_task})
+                await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": True})
+
+            except asyncio.CancelledError:
+                sys_msg = self.db.add_message(
+                    task_id=task_id,
+                    sender_type="system",
+                    sender_name="Система",
+                    engine=agent["engine"],
+                    content="Выполнение остановлено пользователем.",
+                    run_id=run_id,
+                )
+                await self.broadcast("message_added", {"task_id": task_id, "message": sys_msg})
+                stopped_task = self.db.update_task(
+                    task_id,
+                    {"status": "todo", "active_run_id": "", "blocked_reason": "Остановлено пользователем"},
+                )
+                await self.broadcast("task_updated", {"task": stopped_task})
+                await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": False})
+
+            except Exception as exc:
+                err_msg = self.db.add_message(
+                    task_id=task_id,
+                    sender_type="error",
+                    sender_name=agent["name"],
+                    engine=agent["engine"],
+                    content=f"Ошибка запуска: {exc}",
+                    run_id=run_id,
+                )
+                await self.broadcast("message_added", {"task_id": task_id, "message": err_msg})
+                failed_task = self.db.update_task(
+                    task_id,
+                    {"status": "todo", "active_run_id": "", "blocked_reason": str(exc)[:300]},
+                )
+                await self.broadcast("task_updated", {"task": failed_task})
+                await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": False, "error": str(exc)})
+            finally:
+                self._active_runs.pop(task_id, None)
+
+        active.asyncio_task = asyncio.create_task(_runner_coro())
+        return {"run_id": run_id, "task": updated_task}
+
+    async def stop_run(self, task_id: str) -> bool:
+        active = self._active_runs.get(task_id)
+        if not active:
+            self.db.update_task(task_id, {"active_run_id": ""})
+            return False
+
+        for pid in list(active.pids):
+            kill_process_tree_windows(pid)
+
+        # Cancel any pending approvals for this task
+        for appr in self.db.list_approvals(task_id):
+            if appr["status"] == "pending":
+                self.db.resolve_approval(appr["id"], "rejected", "Запуск остановлен")
+                waiter = self._approval_Waiters.pop(appr["id"], None)
+                if waiter and not waiter.done():
+                    waiter.set_result((False, "Запуск остановлен"))
+
+        if active.asyncio_task and not active.asyncio_task.done():
+            active.asyncio_task.cancel()
+        return True
+
+    async def resolve_approval(self, approval_id: str, approved: bool, note: str = "") -> Optional[dict[str, Any]]:
+        status = "approved" if approved else "rejected"
+        resolved = self.db.resolve_approval(approval_id, status, note)
+        if not resolved:
+            return None
+        waiter = self._approval_Waiters.get(approval_id)
+        if waiter and not waiter.done():
+            waiter.set_result((approved, note))
+        await self.broadcast("approval_resolved", {"task_id": resolved["task_id"], "approval": resolved})
+        return resolved

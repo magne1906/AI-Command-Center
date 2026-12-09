@@ -1,0 +1,712 @@
+from __future__ import annotations
+
+import asyncio
+import secrets
+import subprocess
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .config import STATIC_DIR, AppSettings, get_lan_ips
+from .database import Database, parse_skill_markdown
+from .git_tools import get_git_overview, launch_external_action
+from .qr_svg import generate_qr_svg
+from .runners.manager import RunManager
+from .skill_importer import fetch_skills_from_url
+from .tunnel import TunnelManager
+
+
+class ProjectCreate(BaseModel):
+    name: str
+    path: str
+    extra_dirs: list[str] = Field(default_factory=list)
+    description: str = ""
+    color: str = "#6366f1"
+
+
+class ProjectUpdate(BaseModel):
+    name: Optional[str] = None
+    path: Optional[str] = None
+    extra_dirs: Optional[list[str]] = None
+    description: Optional[str] = None
+    color: Optional[str] = None
+
+
+class SkillCreate(BaseModel):
+    name: str
+    category: str = "Общее"
+    description: str = ""
+    instructions: str
+
+
+class SkillUpdate(BaseModel):
+    name: Optional[str] = None
+    category: Optional[str] = None
+    description: Optional[str] = None
+    instructions: Optional[str] = None
+
+
+class SkillImportRequest(BaseModel):
+    markdown: str = ""
+    file_path: str = ""
+    url: str = ""
+    fallback_name: str = "Импортированный скилл"
+
+
+class AgentCreate(BaseModel):
+    name: str
+    engine: str
+    role: str = "developer"
+    avatar_color: str = "#6366f1"
+    icon: str = "bot"
+    model: str = ""
+    permission_mode: str = "ask_approval"
+    system_prompt: str = ""
+    extra_args: str = ""
+    skill_ids: list[str] = Field(default_factory=list)
+    work_dirs: list[str] = Field(default_factory=list)
+
+
+class AgentUpdate(BaseModel):
+    name: Optional[str] = None
+    engine: Optional[str] = None
+    role: Optional[str] = None
+    avatar_color: Optional[str] = None
+    icon: Optional[str] = None
+    model: Optional[str] = None
+    permission_mode: Optional[str] = None
+    system_prompt: Optional[str] = None
+    extra_args: Optional[str] = None
+    skill_ids: Optional[list[str]] = None
+    work_dirs: Optional[list[str]] = None
+
+
+class TaskCreate(BaseModel):
+    project_id: str
+    title: str
+    description: str = ""
+    status: str = "todo"
+    priority: str = "medium"
+    agent_id: Optional[str] = None
+    permission_mode: Optional[str] = None
+    tags: list[str] = Field(default_factory=list)
+    work_dirs: list[str] = Field(default_factory=list)
+    skill_ids: list[str] = Field(default_factory=list)
+    initial_prompt: str = ""
+    auto_run: bool = False
+
+
+class TaskUpdate(BaseModel):
+    title: Optional[str] = None
+    description: Optional[str] = None
+    status: Optional[str] = None
+    priority: Optional[str] = None
+    agent_id: Optional[str] = None
+    permission_mode: Optional[str] = None
+    handoff_brief: Optional[str] = None
+    tags: Optional[list[str]] = None
+    work_dirs: Optional[list[str]] = None
+    skill_ids: Optional[list[str]] = None
+    position: Optional[int] = None
+
+
+class RunRequest(BaseModel):
+    prompt: str
+    agent_id: Optional[str] = None
+
+
+class HandoffRequest(BaseModel):
+    target_agent_id: str
+    brief: str
+    permission_mode: Optional[str] = None
+    auto_start: bool = True
+    instruction: str = "Реализуй задачу строго по переданному техническому заданию архитектора."
+
+
+class ApprovalDecision(BaseModel):
+    approved: bool
+    note: str = ""
+
+
+class ExternalOpenRequest(BaseModel):
+    action: str
+    prompt: str = ""
+
+
+class TunnelStartRequest(BaseModel):
+    provider: str = "cloudflared"
+
+
+class TokenLoginRequest(BaseModel):
+    token: str
+
+
+_LOCAL_HOST_PREFIXES = ("127.", "192.168.", "10.", "100.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
+
+
+def _is_internet_proxied(headers: Any) -> bool:
+    if headers.get("cf-connecting-ip") or headers.get("x-forwarded-for"):
+        return True
+    host = (headers.get("host") or "").split(":")[0].strip().lower()
+    if not host or host in ("localhost", "testserver", "::1", "[::1]"):
+        return False
+    if host.startswith(_LOCAL_HOST_PREFIXES) or host.endswith(".local") or host.endswith(".test"):
+        return False
+    return True
+
+
+def _render_remote_login_html() -> str:
+    return """<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Вход · AI Command Center</title>
+  <style>
+    body { margin:0; min-height:100dvh; display:flex; align-items:center; justify-content:center; background:#0b0f17; color:#e6edf7; font-family:"Segoe UI",sans-serif; padding:16px; }
+    .card { background:#151d2c; border:1px solid #263248; border-radius:12px; padding:24px; width:min(380px,100%); box-shadow:0 16px 40px rgba(0,0,0,0.5); }
+    h2 { margin:0 0 8px; font-size:18px; }
+    p { margin:0 0 16px; font-size:13px; color:#93a3bf; line-height:1.45; }
+    input { width:100%; box-sizing:border-box; padding:10px 12px; border-radius:8px; border:1px solid #33425e; background:#0b0f17; color:#fff; font-size:14px; margin-bottom:12px; }
+    button { width:100%; padding:10px; border-radius:8px; border:none; background:#6366f1; color:#fff; font-weight:600; font-size:14px; cursor:pointer; }
+    .err { color:#fca5a5; font-size:12.5px; margin-top:10px; display:none; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>🔒 AI Command Center</h2>
+    <p>Удалённый доступ через Интернет защищён. Отсканируйте QR-код в настройках на ПК или введите ключ доступа:</p>
+    <input type="password" id="tok" placeholder="Ключ доступа..." autofocus onkeydown="if(event.key==='Enter')login()" />
+    <button onclick="login()">Войти</button>
+    <div class="err" id="err">Неверный ключ доступа</div>
+  </div>
+  <script>
+    async function login() {
+      const token = document.getElementById('tok').value.trim();
+      const r = await fetch('/api/auth/login', { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token}) });
+      if (r.ok) location.replace('/');
+      else document.getElementById('err').style.display = 'block';
+    }
+  </script>
+</body>
+</html>"""
+
+
+def create_app(db_path: Optional[Path] = None) -> FastAPI:
+    settings = AppSettings()
+    db = Database(db_path) if db_path else Database()
+    manager = RunManager(db, settings)
+    manager.refresh_settings_from_db()
+
+    app = FastAPI(title="AI Command Center (Windows)", version="1.0.0")
+    tunnel_mgr = TunnelManager()
+    app.state.db = db
+    app.state.settings = settings
+    app.state.manager = manager
+    app.state.tunnel = tunnel_mgr
+
+    def get_or_create_access_token() -> str:
+        stored = db.get_settings_dict().get("remote_access_token", "").strip()
+        if not stored:
+            stored = secrets.token_urlsafe(16)
+            db.set_settings({"remote_access_token": stored})
+        return stored
+
+    get_or_create_access_token()
+
+    def is_request_authorized(req_headers: Any, cookies: dict[str, str], query_token: str = "") -> bool:
+        if not _is_internet_proxied(req_headers):
+            return True
+        expected = get_or_create_access_token()
+        provided = (
+            query_token.strip()
+            or cookies.get("aicc_token", "").strip()
+            or (req_headers.get("x-aicc-token") or "").strip()
+        )
+        return bool(provided) and secrets.compare_digest(provided, expected)
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    @app.middleware("http")
+    async def security_and_cache_middleware(request: Request, call_next: Any) -> Any:
+        path = request.url.path
+        q_token = request.query_params.get("token", "").strip()
+
+        if path not in ("/api/auth/login", "/favicon.ico"):
+            if not is_request_authorized(request.headers, request.cookies, q_token):
+                if path == "/":
+                    return HTMLResponse(_render_remote_login_html(), status_code=401)
+                return JSONResponse({"detail": "Требуется авторизация по ключу доступа"}, status_code=401)
+
+        response = await call_next(request)
+        if q_token and secrets.compare_digest(q_token, get_or_create_access_token()):
+            response.set_cookie(
+                key="aicc_token",
+                value=q_token,
+                max_age=30 * 24 * 3600,
+                httponly=True,
+                samesite="lax",
+            )
+        if path == "/" or path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
+    STATIC_DIR.mkdir(parents=True, exist_ok=True)
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/", include_in_schema=False)
+    async def index() -> Any:
+        index_file = STATIC_DIR / "index.html"
+        if index_file.is_file():
+            return FileResponse(str(index_file))
+        return JSONResponse({"status": "UI files not yet generated"})
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def favicon() -> Any:
+        ico_file = STATIC_DIR / "icon.ico"
+        if ico_file.is_file():
+            return FileResponse(str(ico_file))
+        raise HTTPException(status_code=404)
+
+    @app.get("/api/bootstrap")
+    async def bootstrap() -> dict[str, Any]:
+        manager.refresh_settings_from_db()
+        projects = db.list_projects()
+        agents = db.list_agents()
+        skills = db.list_skills()
+        lan_ips = get_lan_ips()
+        lan_urls = [f"http://{ip}:{settings.port}" for ip in lan_ips]
+        return {
+            "projects": projects,
+            "agents": agents,
+            "skills": skills,
+            "lan_urls": lan_urls,
+            "local_url": f"http://127.0.0.1:{settings.port}",
+            "settings": {
+                "lm_studio_url": settings.lm_studio_url,
+                "default_qwen_model": settings.default_qwen_model,
+                "agy_bin": settings.agy_bin or "",
+                "cursor_agent_bin": settings.cursor_agent_bin or "",
+                "cursor_ide_bin": settings.cursor_ide_bin or "",
+                "antigravity_ls_address": settings.antigravity_ls_address,
+                "has_csrf_token": bool(settings.antigravity_csrf_token),
+            },
+        }
+
+    @app.post("/api/auth/login")
+    async def auth_login(body: TokenLoginRequest) -> Response:
+        expected = get_or_create_access_token()
+        if not body.token.strip() or not secrets.compare_digest(body.token.strip(), expected):
+            raise HTTPException(status_code=401, detail="Неверный ключ доступа")
+        resp = JSONResponse({"ok": True})
+        resp.set_cookie(key="aicc_token", value=expected, max_age=30 * 24 * 3600, httponly=True, samesite="lax")
+        return resp
+
+    @app.get("/api/qr")
+    async def render_qr(text: str) -> Response:
+        if not text.strip():
+            raise HTTPException(status_code=400, detail="Пустой текст для QR-кода")
+        svg = generate_qr_svg(text.strip())
+        return Response(content=svg, media_type="image/svg+xml")
+
+    def _build_remote_access_payload() -> dict[str, Any]:
+        token = get_or_create_access_token()
+        lan_ips = get_lan_ips()
+        lan_entries = []
+        for ip in lan_ips:
+            url = f"http://{ip}:{settings.port}"
+            is_vpn = ip.startswith("100.")
+            lan_entries.append(
+                {
+                    "ip": ip,
+                    "url": url,
+                    "kind": "Tailscale / Mesh VPN (Интернет)" if is_vpn else "Локальная сеть Wi-Fi",
+                    "qr_svg": generate_qr_svg(url),
+                }
+            )
+        t_status = tunnel_mgr.get_status()
+        pub_url = t_status.get("public_url") or ""
+        auth_url = f"{pub_url}/?token={token}" if pub_url else ""
+        return {
+            "local_url": f"http://127.0.0.1:{settings.port}",
+            "lan_entries": lan_entries,
+            "access_token": token,
+            "tunnel": {
+                **t_status,
+                "auth_url": auth_url,
+                "qr_svg": generate_qr_svg(auth_url) if auth_url else "",
+            },
+        }
+
+    @app.get("/api/remote-access")
+    async def get_remote_access() -> dict[str, Any]:
+        return _build_remote_access_payload()
+
+    @app.post("/api/remote-access/rotate-token")
+    async def rotate_remote_token() -> dict[str, Any]:
+        new_tok = secrets.token_urlsafe(16)
+        db.set_settings({"remote_access_token": new_tok})
+        return _build_remote_access_payload()
+
+    @app.post("/api/tunnel/start")
+    async def start_internet_tunnel(body: TunnelStartRequest) -> dict[str, Any]:
+        try:
+            await tunnel_mgr.start(settings.port, body.provider)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return _build_remote_access_payload()
+
+    @app.post("/api/tunnel/stop")
+    async def stop_internet_tunnel() -> dict[str, Any]:
+        await asyncio.to_thread(tunnel_mgr.stop_sync)
+        return _build_remote_access_payload()
+
+    @app.get("/api/diagnostics")
+    async def diagnostics() -> dict[str, Any]:
+        return await manager.get_diagnostics()
+
+    @app.put("/api/settings")
+    async def update_settings(payload: dict[str, str]) -> dict[str, Any]:
+        allowed_keys = {
+            "lm_studio_url",
+            "lm_studio_api_key",
+            "default_qwen_model",
+            "agy_bin",
+            "cursor_agent_bin",
+            "cursor_ide_bin",
+            "antigravity_ls_address",
+            "antigravity_csrf_token",
+        }
+        clean = {k: str(v) for k, v in payload.items() if k in allowed_keys}
+        db.set_settings(clean)
+        manager.refresh_settings_from_db()
+        diag = await manager.get_diagnostics()
+        return {"ok": True, "diagnostics": diag}
+
+    @app.get("/api/fs/dirs")
+    async def list_fs_dirs(path: str = "") -> dict[str, Any]:
+        import os
+
+        drives: list[str] = []
+        if hasattr(os, "listdrives"):
+            drives = [d if d.endswith("\\") else d + "\\" for d in os.listdrives()]
+        else:
+            for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+                dp = f"{letter}:\\"
+                if Path(dp).exists():
+                    drives.append(dp)
+
+        raw = path.strip()
+        if not raw:
+            default_start = STATIC_DIR.parent.parent
+            target = default_start if default_start.is_dir() else STATIC_DIR.parent
+        else:
+            cand = Path(raw)
+            if cand.is_file():
+                cand = cand.parent
+            target = cand if cand.is_dir() else STATIC_DIR.parent
+
+        target_resolved = target.resolve()
+        parent_str = str(target_resolved.parent) if target_resolved.parent != target_resolved else ""
+
+        subdirs: list[dict[str, str]] = []
+        try:
+            for entry in sorted(target_resolved.iterdir(), key=lambda p: p.name.lower()):
+                if entry.name.startswith("$"):
+                    continue
+                try:
+                    if entry.is_dir():
+                        subdirs.append({"name": entry.name, "path": str(entry)})
+                except OSError:
+                    continue
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=f"Нет доступа к папке {target_resolved}: {exc}") from exc
+
+        return {
+            "current": str(target_resolved),
+            "parent": parent_str,
+            "drives": drives,
+            "dirs": subdirs[:400],
+        }
+
+    # --- Projects ---
+    @app.get("/api/projects")
+    async def list_projects() -> list[dict[str, Any]]:
+        return db.list_projects()
+
+    @app.post("/api/projects")
+    async def create_project(body: ProjectCreate) -> dict[str, Any]:
+        p = Path(body.path.strip())
+        if not p.exists():
+            raise HTTPException(status_code=400, detail=f"Указанная папка не существует: {body.path}")
+        proj = db.create_project(body.name, str(p.resolve()), body.description, body.color, body.extra_dirs)
+        await manager.broadcast("project_created", {"project": proj})
+        return proj
+
+    @app.patch("/api/projects/{project_id}")
+    async def update_project(project_id: str, body: ProjectUpdate) -> dict[str, Any]:
+        fields = body.model_dump(exclude_none=True)
+        if "path" in fields:
+            p = Path(fields["path"].strip())
+            if not p.exists():
+                raise HTTPException(status_code=400, detail=f"Папка не существует: {fields['path']}")
+            fields["path"] = str(p.resolve())
+        updated = db.update_project(project_id, fields)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        return updated
+
+    @app.delete("/api/projects/{project_id}")
+    async def delete_project(project_id: str) -> dict[str, Any]:
+        ok = db.delete_project(project_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        return {"ok": True}
+
+    @app.get("/api/projects/{project_id}/git")
+    async def project_git(project_id: str) -> dict[str, Any]:
+        proj = db.get_project(project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        return await asyncio.to_thread(get_git_overview, proj["path"])
+
+    @app.post("/api/projects/{project_id}/open")
+    async def project_open_external(project_id: str, body: ExternalOpenRequest) -> dict[str, Any]:
+        proj = db.get_project(project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        manager.refresh_settings_from_db()
+        res = await asyncio.to_thread(
+            launch_external_action,
+            body.action,
+            proj["path"],
+            settings.cursor_ide_bin or settings.cursor_agent_bin,
+            settings.agy_bin,
+            body.prompt,
+        )
+        if not res.get("ok"):
+            raise HTTPException(status_code=400, detail=res.get("error", "Не удалось выполнить запуск"))
+        return res
+
+    # --- Skills ---
+    @app.get("/api/skills")
+    async def list_skills() -> list[dict[str, Any]]:
+        return db.list_skills()
+
+    @app.post("/api/skills")
+    async def create_skill(body: SkillCreate) -> dict[str, Any]:
+        if not body.name.strip() or not body.instructions.strip():
+            raise HTTPException(status_code=400, detail="Укажите название и инструкции скилла")
+        return db.create_skill(body.model_dump())
+
+    @app.post("/api/skills/import")
+    async def import_skill(body: SkillImportRequest) -> dict[str, Any]:
+        target_url = body.url.strip()
+        if not target_url and body.file_path.strip().lower().startswith(("http://", "https://")):
+            target_url = body.file_path.strip()
+
+        if target_url:
+            try:
+                parsed_list = await fetch_skills_from_url(target_url)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Ошибка загрузки с GitHub/URL: {exc}") from exc
+            created = [db.create_skill(item) for item in parsed_list]
+            return {**created[0], "imported": created, "count": len(created)}
+
+        raw_md = body.markdown.strip()
+        fallback = body.fallback_name.strip() or "Импортированный скилл"
+        if not raw_md and body.file_path.strip():
+            fp = Path(body.file_path.strip())
+            if fp.is_dir():
+                skill_files = list(fp.rglob("SKILL.md")) or list(fp.glob("*.md"))
+                if not skill_files:
+                    raise HTTPException(status_code=400, detail=f"В папке не найдено файлов SKILL.md: {fp}")
+                created_local = []
+                for sf in skill_files[:30]:
+                    fb = sf.parent.name if sf.name.upper() == "SKILL.MD" else sf.stem
+                    txt = sf.read_text(encoding="utf-8", errors="replace")
+                    if txt.strip():
+                        created_local.append(db.create_skill(parse_skill_markdown(txt, fallback_name=fb)))
+                if not created_local:
+                    raise HTTPException(status_code=400, detail="Файлы скиллов пусты")
+                return {**created_local[0], "imported": created_local, "count": len(created_local)}
+            if not fp.is_file():
+                raise HTTPException(status_code=400, detail=f"Файл скилла не найден: {fp}")
+            fallback = fp.parent.name if fp.name.upper() == "SKILL.MD" else fp.stem
+            raw_md = fp.read_text(encoding="utf-8", errors="replace")
+
+        if not raw_md:
+            raise HTTPException(status_code=400, detail="Передайте ссылку на GitHub, Markdown или путь к файлу SKILL.md")
+        parsed = parse_skill_markdown(raw_md, fallback_name=fallback)
+        single = db.create_skill(parsed)
+        return {**single, "imported": [single], "count": 1}
+
+    @app.patch("/api/skills/{skill_id}")
+    async def update_skill(skill_id: str, body: SkillUpdate) -> dict[str, Any]:
+        updated = db.update_skill(skill_id, body.model_dump(exclude_none=True))
+        if not updated:
+            raise HTTPException(status_code=404, detail="Скилл не найден")
+        return updated
+
+    @app.delete("/api/skills/{skill_id}")
+    async def delete_skill(skill_id: str) -> dict[str, Any]:
+        if not db.delete_skill(skill_id):
+            raise HTTPException(status_code=404, detail="Скилл не найден")
+        return {"ok": True}
+
+    # --- Agents ---
+    @app.get("/api/agents")
+    async def list_agents() -> list[dict[str, Any]]:
+        return db.list_agents()
+
+    @app.post("/api/agents")
+    async def create_agent(body: AgentCreate) -> dict[str, Any]:
+        if body.engine not in ("antigravity", "cursor", "qwen"):
+            raise HTTPException(status_code=400, detail="Движок должен быть antigravity, cursor или qwen")
+        return db.create_agent(body.model_dump())
+
+    @app.patch("/api/agents/{agent_id}")
+    async def update_agent(agent_id: str, body: AgentUpdate) -> dict[str, Any]:
+        updated = db.update_agent(agent_id, body.model_dump(exclude_none=True))
+        if not updated:
+            raise HTTPException(status_code=404, detail="Агент не найден")
+        return updated
+
+    @app.delete("/api/agents/{agent_id}")
+    async def delete_agent(agent_id: str) -> dict[str, Any]:
+        if not db.delete_agent(agent_id):
+            raise HTTPException(status_code=404, detail="Агент не найден")
+        return {"ok": True}
+
+    # --- Tasks ---
+    @app.get("/api/tasks")
+    async def list_tasks(project_id: Optional[str] = None) -> list[dict[str, Any]]:
+        return db.list_tasks(project_id)
+
+    @app.post("/api/tasks")
+    async def create_task(body: TaskCreate) -> dict[str, Any]:
+        if not db.get_project(body.project_id):
+            raise HTTPException(status_code=404, detail="Проект не найден")
+        task = db.create_task(body.model_dump())
+        await manager.broadcast("task_created", {"task": task})
+
+        if body.auto_run and task.get("agent_id"):
+            prompt = body.initial_prompt.strip() or body.description.strip() or body.title.strip()
+            await manager.start_run(task["id"], prompt)
+            task = db.get_task(task["id"]) or task
+        elif body.initial_prompt.strip():
+            db.add_message(task["id"], "user", body.initial_prompt.strip(), sender_name="Вы")
+            task = db.get_task(task["id"]) or task
+
+        return task
+
+    @app.get("/api/tasks/{task_id}/detail")
+    async def get_task_detail(task_id: str) -> dict[str, Any]:
+        task = db.get_task(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Задача не найдена")
+        return {
+            "task": task,
+            "messages": db.list_messages(task_id),
+            "approvals": db.list_approvals(task_id),
+            "is_running": manager.is_task_running(task_id),
+        }
+
+    @app.patch("/api/tasks/{task_id}")
+    async def update_task(task_id: str, body: TaskUpdate) -> dict[str, Any]:
+        updated = db.update_task(task_id, body.model_dump(exclude_none=True))
+        if not updated:
+            raise HTTPException(status_code=404, detail="Задача не найдена")
+        await manager.broadcast("task_updated", {"task": updated})
+        return updated
+
+    @app.delete("/api/tasks/{task_id}")
+    async def delete_task(task_id: str) -> dict[str, Any]:
+        await manager.stop_run(task_id)
+        if not db.delete_task(task_id):
+            raise HTTPException(status_code=404, detail="Задача не найдена")
+        await manager.broadcast("task_deleted", {"task_id": task_id})
+        return {"ok": True}
+
+    @app.post("/api/tasks/{task_id}/run")
+    async def run_task(task_id: str, body: RunRequest) -> dict[str, Any]:
+        if not body.prompt.strip():
+            raise HTTPException(status_code=400, detail="Введите сообщение или инструкцию для агента")
+        try:
+            return await manager.start_run(task_id, body.prompt.strip(), body.agent_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/tasks/{task_id}/stop")
+    async def stop_task(task_id: str) -> dict[str, Any]:
+        stopped = await manager.stop_run(task_id)
+        return {"ok": True, "stopped": stopped}
+
+    @app.post("/api/tasks/{task_id}/handoff")
+    async def handoff_task(task_id: str, body: HandoffRequest) -> dict[str, Any]:
+        task = db.get_task(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail="Задача не найдена")
+        target_agent = db.get_agent(body.target_agent_id)
+        if not target_agent:
+            raise HTTPException(status_code=404, detail="Целевой агент не найден")
+        if manager.is_task_running(task_id):
+            raise HTTPException(status_code=400, detail="Сначала дождитесь завершения или остановите текущий запуск")
+
+        new_perm = body.permission_mode or target_agent.get("permission_mode") or "ask_approval"
+        updated = db.update_task(
+            task_id,
+            {
+                "agent_id": target_agent["id"],
+                "handoff_brief": body.brief.strip(),
+                "permission_mode": new_perm,
+                "external_session_id": "",
+            },
+        )
+        handoff_msg = db.add_message(
+            task_id=task_id,
+            sender_type="system",
+            sender_name="Передача задачи (Handoff)",
+            engine=target_agent["engine"],
+            content=f"ТЗ передано исполнителю **{target_agent['name']}** ({target_agent['engine'].upper()}).",
+        )
+        await manager.broadcast("message_added", {"task_id": task_id, "message": handoff_msg})
+        await manager.broadcast("task_updated", {"task": updated})
+
+        if body.auto_start:
+            return await manager.start_run(task_id, body.instruction.strip(), target_agent["id"])
+        return {"ok": True, "task": updated}
+
+    @app.post("/api/approvals/{approval_id}/resolve")
+    async def resolve_approval(approval_id: str, body: ApprovalDecision) -> dict[str, Any]:
+        resolved = await manager.resolve_approval(approval_id, body.approved, body.note)
+        if not resolved:
+            raise HTTPException(status_code=404, detail="Запрос на подтверждение не найден")
+        return resolved
+
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket) -> None:
+        q_tok = ws.query_params.get("token", "").strip()
+        if not is_request_authorized(ws.headers, ws.cookies, q_tok):
+            await ws.close(code=1008)
+            return
+        await manager.connect_ws(ws)
+        try:
+            while True:
+                await ws.receive_text()
+        except WebSocketDisconnect:
+            manager.disconnect_ws(ws)
+        except Exception:
+            manager.disconnect_ws(ws)
+
+    return app

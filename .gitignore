@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Локальная доска: пути проектов, ключи агентов, токен удалённого доступа
+data/
+
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+secrets.json
+
+# Случайные логи и артефакты, не часть модуля
+_jest_out.txt
+*.log

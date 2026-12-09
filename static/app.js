@@ -1,0 +1,1504 @@
+const COLUMNS = [
+  { id: "backlog", title: "Бэклог", color: "#64748b" },
+  { id: "todo", title: "К выполнению", color: "#38bdf8" },
+  { id: "in_progress", title: "В работе", color: "#818cf8" },
+  { id: "waiting_approval", title: "Ждёт подтверждения", color: "#f59e0b" },
+  { id: "review", title: "На проверке", color: "#34d399" },
+  { id: "done", title: "Готово", color: "#10b981" },
+];
+
+const ROLE_LABELS = {
+  architect: "Архитектор",
+  developer: "Разработчик",
+  reviewer: "Код-ревьюер",
+  seo: "SEO-специалист",
+  marketer: "Маркетолог",
+  web_designer: "Веб-дизайнер",
+  qa: "QA / Тестировщик",
+  copywriter: "Копирайтер",
+};
+
+const state = {
+  projects: [],
+  agents: [],
+  skills: [],
+  tasks: [],
+  activeProjectId: localStorage.getItem("aicc_project_id") || "",
+  engineFilter: "all",
+  activeTaskId: null,
+  activeTaskDetail: null,
+  liveStreams: {},
+  diagnostics: null,
+  bootstrapSettings: {},
+  lanUrls: [],
+  ws: null,
+
+  // Draft UI states for modals
+  newTaskWorkDirs: [],
+  newTaskSkillIds: [],
+  agentFormSkillIds: [],
+  agentFormWorkDirs: [],
+};
+
+function getRoleLabel(role) {
+  return ROLE_LABELS[role] || role || "Специалист";
+}
+
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderMarkdownLite(text) {
+  if (!text) return "";
+  const parts = String(text).split(/(```[\s\S]*?```)/g);
+  return parts
+    .map((part) => {
+      if (part.startsWith("```") && part.endsWith("```")) {
+        const lines = part.slice(3, -3).split("\n");
+        const firstLine = lines[0].trim();
+        const code =
+          lines.length > 1 && /^[a-zA-Z0-9_+-]+$/.test(firstLine)
+            ? lines.slice(1).join("\n")
+            : lines.join("\n");
+        return `<pre><code>${escapeHtml(code)}</code></pre>`;
+      }
+      let html = escapeHtml(part);
+      html = html.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+      html = html.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+      html = html.replace(/\n/g, "<br/>");
+      return html;
+    })
+    .join("");
+}
+
+async function api(path, options = {}) {
+  const opts = {
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  };
+  const resp = await fetch(path, opts);
+  if (!resp.ok) {
+    let detail = `HTTP ${resp.status}`;
+    try {
+      const err = await resp.json();
+      detail = err.detail || err.error || detail;
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return resp.json();
+}
+
+async function initApp() {
+  if (location.search.includes("token=")) {
+    history.replaceState({}, document.title, location.pathname);
+  }
+  const data = await api("/api/bootstrap");
+  state.projects = data.projects || [];
+  state.agents = data.agents || [];
+  state.skills = data.skills || [];
+  state.bootstrapSettings = data.settings || {};
+  state.lanUrls = data.lan_urls || [];
+
+  if (!state.activeProjectId || !state.projects.some((p) => p.id === state.activeProjectId)) {
+    state.activeProjectId = state.projects[0]?.id || "";
+  }
+
+  renderProjects();
+  populateAgentDropdowns();
+  await loadTasks();
+  refreshDiagnostics();
+  connectWebSocket();
+
+  document.getElementById("composerInput").addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+      e.preventDefault();
+      sendAndRunTask();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      closeTaskDrawer();
+      document.querySelectorAll(".modal-backdrop.open").forEach((m) => m.classList.remove("open"));
+    }
+  });
+}
+
+function connectWebSocket() {
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  state.ws = ws;
+  const ind = document.getElementById("wsIndicator");
+
+  ws.onopen = () => {
+    ind.textContent = "● Онлайн";
+    ind.style.color = "var(--success)";
+  };
+
+  ws.onclose = () => {
+    ind.textContent = "○ Переподключение...";
+    ind.style.color = "var(--warn)";
+    setTimeout(connectWebSocket, 2500);
+  };
+
+  ws.onmessage = (ev) => {
+    try {
+      const packet = JSON.parse(ev.data);
+      handleWsEvent(packet.type, packet.data || {});
+    } catch (_) {}
+  };
+}
+
+function ensureLiveStream(taskId) {
+  if (!state.liveStreams[taskId]) {
+    state.liveStreams[taskId] = { text: "", reasoning: "", tools: [], status: "" };
+  }
+  return state.liveStreams[taskId];
+}
+
+function handleWsEvent(type, data) {
+  if (type === "task_created") {
+    if (data.task && data.task.project_id === state.activeProjectId) {
+      const idx = state.tasks.findIndex((t) => t.id === data.task.id);
+      if (idx === -1) state.tasks.push(data.task);
+      renderBoard();
+    }
+  } else if (type === "task_updated") {
+    const t = data.task;
+    if (!t) return;
+    const idx = state.tasks.findIndex((x) => x.id === t.id);
+    if (idx >= 0) state.tasks[idx] = t;
+    else if (t.project_id === state.activeProjectId) state.tasks.push(t);
+    renderBoard();
+    if (state.activeTaskId === t.id && state.activeTaskDetail) {
+      state.activeTaskDetail.task = t;
+      syncDrawerHeader();
+    }
+  } else if (type === "task_deleted") {
+    state.tasks = state.tasks.filter((t) => t.id !== data.task_id);
+    renderBoard();
+    if (state.activeTaskId === data.task_id) closeTaskDrawer();
+  } else if (type === "message_added") {
+    if (state.activeTaskId === data.task_id && state.activeTaskDetail) {
+      const exists = state.activeTaskDetail.messages.some((m) => m.id === data.message.id);
+      if (!exists) state.activeTaskDetail.messages.push(data.message);
+      if (data.message.sender_type === "agent" || data.message.sender_type === "error") {
+        delete state.liveStreams[data.task_id];
+      }
+      renderChatFeed();
+    }
+  } else if (type === "run_status") {
+    const ls = ensureLiveStream(data.task_id);
+    ls.status = data.detail || "";
+    if (state.activeTaskId === data.task_id) renderChatFeed();
+  } else if (type === "run_reasoning_chunk") {
+    const ls = ensureLiveStream(data.task_id);
+    ls.reasoning += data.delta || "";
+    if (state.activeTaskId === data.task_id) renderChatFeed();
+  } else if (type === "run_stream_chunk") {
+    const ls = ensureLiveStream(data.task_id);
+    ls.text += data.delta || "";
+    if (state.activeTaskId === data.task_id) renderChatFeed();
+  } else if (type === "run_tool_call") {
+    const ls = ensureLiveStream(data.task_id);
+    ls.tools.push(`⚙ ${data.tool}(${JSON.stringify(data.arguments || {}).slice(0, 110)})`);
+    if (state.activeTaskId === data.task_id) renderChatFeed();
+  } else if (type === "approval_requested") {
+    if (state.activeTaskId === data.task_id && state.activeTaskDetail) {
+      state.activeTaskDetail.approvals.unshift(data.approval);
+      renderApprovalBanner();
+    }
+  } else if (type === "approval_resolved") {
+    if (state.activeTaskId === data.task_id && state.activeTaskDetail) {
+      const idx = state.activeTaskDetail.approvals.findIndex((a) => a.id === data.approval.id);
+      if (idx >= 0) state.activeTaskDetail.approvals[idx] = data.approval;
+      renderApprovalBanner();
+    }
+  } else if (type === "run_finished") {
+    delete state.liveStreams[data.task_id];
+    if (state.activeTaskId === data.task_id && state.activeTaskDetail) {
+      state.activeTaskDetail.is_running = false;
+      syncDrawerHeader();
+      renderChatFeed();
+    }
+  }
+}
+
+async function refreshDiagnostics() {
+  try {
+    const d = await api("/api/diagnostics");
+    state.diagnostics = d;
+
+    const setRow = (dotId, metaId, ok, label) => {
+      const dot = document.getElementById(dotId);
+      const meta = document.getElementById(metaId);
+      dot.className = "status-dot " + (ok ? "online" : "offline");
+      meta.textContent = label;
+      meta.title = label;
+    };
+
+    setRow(
+      "dotAgy",
+      "metaAgy",
+      d.antigravity.available,
+      d.antigravity.available ? (d.antigravity.ls_connected ? "LS + CLI" : "agy готов") : "не найден"
+    );
+    setRow("dotCursor", "metaCursor", d.cursor.available, d.cursor.available ? "CLI готов" : "не найден");
+    setRow(
+      "dotQwen",
+      "metaQwen",
+      d.qwen.available,
+      d.qwen.available ? d.qwen.recommended || "онлайн" : "сервер выкл."
+    );
+
+    const sel = document.getElementById("detectedQwenModels");
+    sel.innerHTML = `<option value="">Выбрать с сервера...</option>`;
+    (d.qwen.models || []).forEach((m) => {
+      const opt = document.createElement("option");
+      opt.value = m;
+      opt.textContent = m;
+      sel.appendChild(opt);
+    });
+  } catch (_) {}
+}
+
+function renderProjects() {
+  const list = document.getElementById("projectList");
+  list.innerHTML = "";
+  state.projects.forEach((p) => {
+    const div = document.createElement("div");
+    div.className = "project-item" + (p.id === state.activeProjectId ? " active" : "");
+    div.onclick = () => selectProject(p.id);
+    div.innerHTML = `
+      <span class="project-dot" style="background:${escapeHtml(p.color || "#6366f1")}"></span>
+      <span class="project-name" title="${escapeHtml(p.path)}">${escapeHtml(p.name)}</span>
+      <span class="badge-count">${p.task_count || 0}</span>
+    `;
+    list.appendChild(div);
+  });
+
+  const active = state.projects.find((p) => p.id === state.activeProjectId);
+  document.getElementById("activeProjectName").textContent = active ? active.name : "Нет выбранного проекта";
+  document.getElementById("activeProjectPath").textContent = active ? active.path : "";
+}
+
+async function selectProject(projectId) {
+  state.activeProjectId = projectId;
+  localStorage.setItem("aicc_project_id", projectId);
+  toggleMobileSidebar(false);
+  renderProjects();
+  await loadTasks();
+}
+
+function populateAgentDropdowns() {
+  const ids = ["newTaskAgent", "drawerAgent", "handoffTargetAgent"];
+  ids.forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const prevVal = el.value;
+    el.innerHTML = "";
+    state.agents.forEach((a) => {
+      const opt = document.createElement("option");
+      opt.value = a.id;
+      opt.textContent = `${a.name} [${getRoleLabel(a.role)}]`;
+      el.appendChild(opt);
+    });
+    if (prevVal && state.agents.some((a) => a.id === prevVal)) {
+      el.value = prevVal;
+    }
+  });
+}
+
+async function loadTasks() {
+  if (!state.activeProjectId) {
+    state.tasks = [];
+    renderBoard();
+    return;
+  }
+  state.tasks = await api(`/api/tasks?project_id=${encodeURIComponent(state.activeProjectId)}`);
+  renderBoard();
+}
+
+function getAgentById(agentId) {
+  return state.agents.find((a) => a.id === agentId) || null;
+}
+
+function setEngineFilter(engine) {
+  state.engineFilter = engine;
+  document.querySelectorAll("#engineFilters .pill").forEach((el) => {
+    el.classList.toggle("active", el.dataset.engine === engine);
+  });
+  renderBoard();
+}
+
+function renderBoard() {
+  const board = document.getElementById("boardContainer");
+  board.innerHTML = "";
+
+  const filtered = state.tasks.filter((t) => {
+    if (state.engineFilter === "all") return true;
+    const ag = getAgentById(t.agent_id);
+    return ag && ag.engine === state.engineFilter;
+  });
+
+  COLUMNS.forEach((col) => {
+    const colTasks = filtered.filter((t) => t.status === col.id);
+    const colEl = document.createElement("div");
+    colEl.className = "kanban-col";
+    colEl.ondragover = (e) => {
+      e.preventDefault();
+      colEl.classList.add("drag-over");
+    };
+    colEl.ondragleave = () => colEl.classList.remove("drag-over");
+    colEl.ondrop = async (e) => {
+      e.preventDefault();
+      colEl.classList.remove("drag-over");
+      const taskId = e.dataTransfer.getData("text/plain");
+      if (taskId) {
+        await api(`/api/tasks/${taskId}`, {
+          method: "PATCH",
+          body: JSON.stringify({ status: col.id }),
+        });
+        await loadTasks();
+      }
+    };
+
+    colEl.innerHTML = `
+      <div class="col-header">
+        <div class="col-title-wrap">
+          <span class="col-dot" style="background:${col.color}"></span>
+          <span>${col.title}</span>
+        </div>
+        <span class="badge-count">${colTasks.length}</span>
+      </div>
+      <div class="col-cards"></div>
+    `;
+
+    const cardsWrap = colEl.querySelector(".col-cards");
+    colTasks.forEach((t) => {
+      const ag = getAgentById(t.agent_id);
+      const engine = ag ? ag.engine : "qwen";
+      const engineLabel =
+        engine === "antigravity" ? "✦ Antigravity" : engine === "cursor" ? "⌘ Cursor" : "◈ Qwen";
+      const isRunning = Boolean(t.active_run_id);
+      const needsAppr = t.status === "waiting_approval" || (t.pending_approvals || 0) > 0;
+
+      const card = document.createElement("div");
+      card.className =
+        "task-card" + (isRunning ? " running" : "") + (needsAppr ? " needs-approval" : "");
+      card.draggable = true;
+      card.ondragstart = (e) => e.dataTransfer.setData("text/plain", t.id);
+      card.onclick = () => openTaskDrawer(t.id);
+
+      const prioLabel = t.priority === "high" ? "Высокий" : t.priority === "low" ? "Низкий" : "Средний";
+      const permIcon =
+        t.permission_mode === "read_only"
+          ? "🔒"
+          : t.permission_mode === "full_auto"
+          ? "⚡"
+          : "🛡";
+      const dirsCount = (t.work_dirs || []).length;
+      const skillsCount = new Set([...(ag?.skill_ids || []), ...(t.skill_ids || [])]).size;
+      const extrasBadge =
+        (dirsCount ? `📁${dirsCount} ` : "") + (skillsCount ? `🧩${skillsCount} ` : "");
+
+      card.innerHTML = `
+        <div class="card-top">
+          <span class="engine-tag engine-${engine}">${engineLabel}</span>
+          <span class="priority-tag prio-${t.priority}">${prioLabel}</span>
+        </div>
+        <div class="card-title">${escapeHtml(t.title)}</div>
+        ${t.description ? `<div class="card-desc">${escapeHtml(t.description)}</div>` : ""}
+        ${t.blocked_reason ? `<div class="card-alert">⚠ ${escapeHtml(t.blocked_reason)}</div>` : ""}
+        <div class="card-footer">
+          <span>${escapeHtml(ag ? getRoleLabel(ag.role) : "Без агента")}</span>
+          <span>${extrasBadge}${permIcon} 💬 ${t.message_count || 0}</span>
+        </div>
+      `;
+      cardsWrap.appendChild(card);
+    });
+
+    board.appendChild(colEl);
+  });
+}
+
+/* Folder & Skill Chips Helpers */
+function renderFolderChips(containerId, dirs, onRemove) {
+  const wrap = document.getElementById(containerId);
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  if (!dirs.length) {
+    wrap.innerHTML = `<span style="font-size:12px; color:var(--text-dim);">По умолчанию: корневая папка проекта</span>`;
+    return;
+  }
+  dirs.forEach((dir, idx) => {
+    const chip = document.createElement("span");
+    chip.className = "folder-chip";
+    chip.innerHTML = `<span>📁 ${escapeHtml(dir)}</span><button type="button" title="Убрать папку">✕</button>`;
+    chip.querySelector("button").onclick = () => onRemove(idx);
+    wrap.appendChild(chip);
+  });
+}
+
+function renderSkillSelectorChips(containerId, selectedIds, onToggle, inheritedIds = []) {
+  const wrap = document.getElementById(containerId);
+  if (!wrap) return;
+  wrap.innerHTML = "";
+  if (!state.skills.length) {
+    wrap.innerHTML = `<span style="font-size:12px; color:var(--text-dim);">Скиллов пока нет — добавьте их в разделе «🧩 Скиллы»</span>`;
+    return;
+  }
+  state.skills.forEach((sk) => {
+    const isInherited = inheritedIds.includes(sk.id);
+    const isSelected = selectedIds.includes(sk.id) || isInherited;
+    const chip = document.createElement("span");
+    chip.className = "skill-chip" + (isSelected ? " selected" : "");
+    chip.title = `${sk.category}: ${sk.description || sk.name}` + (isInherited ? " (включён в профиль агента)" : "");
+    chip.textContent = `🧩 ${sk.name}` + (isInherited ? " • агент" : "");
+    chip.onclick = () => {
+      if (isInherited) return;
+      onToggle(sk.id);
+    };
+    wrap.appendChild(chip);
+  });
+}
+
+let fsPickerCallback = null;
+let fsParentPath = "";
+
+function openFolderBrowser(initialPath, onPicked) {
+  fsPickerCallback = onPicked;
+  document.getElementById("folderPickerModal").classList.add("open");
+  loadFsDirs(initialPath || "");
+}
+
+async function loadFsDirs(targetPath = "") {
+  const listEl = document.getElementById("fsDirsList");
+  listEl.innerHTML = `<div style="padding:12px; color:var(--text-muted);">Загрузка списка папок...</div>`;
+  try {
+    const data = await api(`/api/fs/dirs?path=${encodeURIComponent(targetPath || "")}`);
+    document.getElementById("fsCurrentPath").value = data.current || "";
+    fsParentPath = data.parent || "";
+    document.getElementById("fsBtnUp").disabled = !fsParentPath;
+
+    const drivesBar = document.getElementById("fsDrivesBar");
+    drivesBar.innerHTML = "";
+    (data.drives || []).forEach((drv) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-sm";
+      btn.textContent = `💽 ${drv}`;
+      btn.onclick = () => loadFsDirs(drv);
+      drivesBar.appendChild(btn);
+    });
+
+    listEl.innerHTML = "";
+    if (!data.dirs || !data.dirs.length) {
+      listEl.innerHTML = `<div style="padding:14px; color:var(--text-dim); text-align:center;">Внутри нет подпапок — нажмите <b>«✓ Выбрать текущую папку»</b> ниже</div>`;
+      return;
+    }
+
+    data.dirs.forEach((d) => {
+      const row = document.createElement("div");
+      row.className = "fs-row";
+      row.innerHTML = `
+        <span class="fs-row-name">📁 ${escapeHtml(d.name)}</span>
+        <button type="button" class="btn btn-sm">Выбрать</button>
+      `;
+      row.querySelector(".fs-row-name").onclick = () => loadFsDirs(d.path);
+      row.querySelector("button").onclick = (e) => {
+        e.stopPropagation();
+        finishFsPick(d.path);
+      };
+      listEl.appendChild(row);
+    });
+  } catch (err) {
+    listEl.innerHTML = `<div style="padding:12px; color:var(--danger);">Ошибка: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function navigateFsUp() {
+  if (fsParentPath) loadFsDirs(fsParentPath);
+}
+
+function confirmFsCurrentFolder() {
+  const val = document.getElementById("fsCurrentPath").value.trim();
+  if (val) finishFsPick(val);
+}
+
+function finishFsPick(chosenPath) {
+  closeModal("folderPickerModal");
+  if (typeof fsPickerCallback === "function") {
+    const cb = fsPickerCallback;
+    fsPickerCallback = null;
+    cb(chosenPath);
+  }
+}
+
+function browseForInput(inputId, afterPickCallback) {
+  const inp = document.getElementById(inputId);
+  const activeProj = state.projects.find((p) => p.id === state.activeProjectId);
+  const startPath = inp?.value.trim() || activeProj?.path || "";
+  openFolderBrowser(startPath, (picked) => {
+    if (inp) inp.value = picked;
+    if (typeof afterPickCallback === "function") afterPickCallback();
+  });
+}
+
+/* Task Drawer */
+async function openTaskDrawer(taskId) {
+  state.activeTaskId = taskId;
+  const detail = await api(`/api/tasks/${taskId}/detail`);
+  state.activeTaskDetail = detail;
+  document.getElementById("taskDrawerBackdrop").classList.add("open");
+  syncDrawerHeader();
+  renderChatFeed();
+  renderApprovalBanner();
+}
+
+function closeTaskDrawer() {
+  state.activeTaskId = null;
+  state.activeTaskDetail = null;
+  document.getElementById("taskDrawerBackdrop").classList.remove("open");
+}
+
+function syncDrawerHeader() {
+  if (!state.activeTaskDetail) return;
+  const t = state.activeTaskDetail.task;
+  const ag = getAgentById(t.agent_id);
+  const proj = state.projects.find((p) => p.id === t.project_id);
+  const running = Boolean(t.active_run_id) || state.activeTaskDetail.is_running;
+
+  document.getElementById("drawerTitle").value = t.title || "";
+  document.getElementById("drawerStatus").value = t.status || "todo";
+  document.getElementById("drawerAgent").value = t.agent_id || "";
+  document.getElementById("drawerPerm").value = t.permission_mode || "ask_approval";
+  document.getElementById("drawerDescription").value = t.description || "";
+  document.getElementById("drawerPriority").value = t.priority || "medium";
+  document.getElementById("drawerSessionId").value = t.external_session_id || "";
+  document.getElementById("handoffBrief").value = t.handoff_brief || "";
+
+  // Scope bar above chat
+  const activeDirs = (t.work_dirs && t.work_dirs.length) ? t.work_dirs : (ag?.work_dirs?.length ? ag.work_dirs : [proj?.path || "."]);
+  const activeSkillIds = Array.from(new Set([...(ag?.skill_ids || []), ...(t.skill_ids || [])]));
+  const activeSkillNames = activeSkillIds
+    .map((id) => state.skills.find((s) => s.id === id)?.name)
+    .filter(Boolean);
+
+  const summaryBar = document.getElementById("drawerScopeSummary");
+  summaryBar.innerHTML = `
+    <span>📁 <b>Папки:</b> ${escapeHtml(activeDirs.join(", "))}</span>
+    ${activeSkillNames.length ? `<span>· 🧩 <b>Скиллы:</b> ${escapeHtml(activeSkillNames.join(", "))}</span>` : ""}
+    <button class="btn btn-sm btn-ghost" style="padding:2px 7px; margin-left:auto;" onclick="switchDrawerTab('details')">Изменить папки/скиллы</button>
+  `;
+
+  // Drawer Details Tab: Work Dirs & Skills chips
+  renderFolderChips("drawerWorkDirsChips", t.work_dirs || [], async (removeIdx) => {
+    const next = [...(t.work_dirs || [])];
+    next.splice(removeIdx, 1);
+    await saveTaskField("work_dirs", next);
+    syncDrawerHeader();
+  });
+
+  renderSkillSelectorChips(
+    "drawerSkillsChips",
+    t.skill_ids || [],
+    async (skillId) => {
+      const curr = t.skill_ids || [];
+      const next = curr.includes(skillId) ? curr.filter((x) => x !== skillId) : [...curr, skillId];
+      await saveTaskField("skill_ids", next);
+      syncDrawerHeader();
+    },
+    ag?.skill_ids || []
+  );
+
+  document.getElementById("btnStopRun").style.display = running ? "inline-flex" : "none";
+  document.getElementById("btnSendRun").disabled = running;
+  document.getElementById("runStateLabel").textContent = running
+    ? "● Агент выполняет задачу..."
+    : "Готов к запуску (Ctrl+Enter)";
+}
+
+async function addDrawerWorkDir() {
+  if (!state.activeTaskDetail) return;
+  const inp = document.getElementById("drawerAddDirInput");
+  const val = inp.value.trim();
+  if (!val) return;
+  const curr = state.activeTaskDetail.task.work_dirs || [];
+  if (!curr.includes(val)) {
+    await saveTaskField("work_dirs", [...curr, val]);
+  }
+  inp.value = "";
+  syncDrawerHeader();
+}
+
+function switchDrawerTab(tabName) {
+  document.querySelectorAll(".drawer-tabs .tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === tabName);
+  });
+  document.getElementById("tabChat").style.display = tabName === "chat" ? "flex" : "none";
+  document.getElementById("tabDetails").style.display = tabName === "details" ? "block" : "none";
+  document.getElementById("tabHandoff").style.display = tabName === "handoff" ? "block" : "none";
+}
+
+function renderChatFeed() {
+  if (!state.activeTaskDetail) return;
+  const feed = document.getElementById("chatFeed");
+  feed.innerHTML = "";
+  const msgs = state.activeTaskDetail.messages || [];
+
+  if (msgs.length === 0 && !state.liveStreams[state.activeTaskId]) {
+    feed.innerHTML = `
+      <div style="text-align:center; color:var(--text-dim); margin:auto; padding:32px;">
+        Пока нет сообщений. Напишите задачу или нажмите <b>«Запустить агента»</b>, чтобы выбранный специалист приступил к работе в указанных папках.
+      </div>
+    `;
+    return;
+  }
+
+  msgs.forEach((m) => {
+    const div = document.createElement("div");
+    const cls =
+      m.sender_type === "user"
+        ? "msg-user"
+        : m.sender_type === "error"
+        ? "msg-error"
+        : m.sender_type === "system"
+        ? "msg-system"
+        : "msg-agent";
+    div.className = `msg-bubble ${cls}`;
+    const time = m.created_at
+      ? new Date(m.created_at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+      : "";
+    const toolsUsed = Array.isArray(m.metadata?.tools) ? m.metadata.tools : [];
+    const savedToolsHtml = toolsUsed.length
+      ? `<details style="margin-bottom:8px; font-size:12px; color:var(--text-muted); background:rgba(0,0,0,0.25); padding:6px 10px; border-radius:6px;">
+           <summary style="cursor:pointer; font-weight:600;">🛠 Выполнено инструментов: ${toolsUsed.length}</summary>
+           <div class="tool-log-list" style="margin-top:6px;">${toolsUsed.map((t) => `<div class="tool-log-item">${escapeHtml(t)}</div>`).join("")}</div>
+         </details>`
+      : "";
+    div.innerHTML = `
+      <div class="msg-header">
+        <span>${escapeHtml(m.sender_name || m.sender_type)} ${m.engine ? "· " + escapeHtml(m.engine.toUpperCase()) : ""}</span>
+        <span>${time}</span>
+      </div>
+      ${savedToolsHtml}
+      <div class="msg-content">${renderMarkdownLite(m.content)}</div>
+    `;
+    feed.appendChild(div);
+  });
+
+  const live = state.liveStreams[state.activeTaskId];
+  if (live && (live.text || live.reasoning || live.tools.length || live.status)) {
+    const box = document.createElement("div");
+    box.className = "live-stream-box";
+    const toolsHtml = live.tools.length
+      ? `<div class="tool-log-list">${live.tools.map((t) => `<div class="tool-log-item">${escapeHtml(t)}</div>`).join("")}</div>`
+      : "";
+    const reasoningHtml = live.reasoning
+      ? `<details open style="margin-bottom:8px; font-size:12px; color:var(--text-muted); background:rgba(0,0,0,0.25); padding:6px 10px; border-radius:6px;">
+           <summary style="cursor:pointer; font-weight:600;">💭 Размышление модели (${live.reasoning.length} симв.)</summary>
+           <div style="margin-top:4px; white-space:pre-wrap; max-height:160px; overflow:auto;">${escapeHtml(live.reasoning.slice(-1800))}</div>
+         </details>`
+      : "";
+    box.innerHTML = `
+      <div class="msg-header" style="color: var(--agy-color);">
+        <span>⚡ Потоковый вывод агента ${live.status ? "— " + escapeHtml(live.status) : ""}</span>
+      </div>
+      ${toolsHtml}
+      ${reasoningHtml}
+      <div class="msg-content">${renderMarkdownLite(live.text || (live.reasoning ? "Формулирует ответ..." : "..."))}</div>
+    `;
+    feed.appendChild(box);
+  }
+
+  feed.scrollTop = feed.scrollHeight;
+}
+
+function renderApprovalBanner() {
+  const container = document.getElementById("approvalContainer");
+  container.innerHTML = "";
+  if (!state.activeTaskDetail) return;
+
+  const pending = (state.activeTaskDetail.approvals || []).find((a) => a.status === "pending");
+  if (!pending) return;
+
+  const preview =
+    pending.payload?.diff ||
+    pending.payload?.command ||
+    pending.payload?.prompt_preview ||
+    JSON.stringify(pending.payload || {}, null, 2);
+
+  const div = document.createElement("div");
+  div.className = "approval-banner";
+  div.innerHTML = `
+    <div class="approval-title">🛡 Требуется подтверждение действия (${escapeHtml(pending.tool_name)})</div>
+    <div style="font-size:13px;">${escapeHtml(pending.summary)}</div>
+    <div class="approval-preview">${escapeHtml(preview)}</div>
+    <div class="row-inline">
+      <input type="text" id="approvalNoteInput" style="flex:1;" placeholder="Комментарий агенту (необязательно)..." />
+      <button class="btn btn-danger" onclick="decideApproval('${pending.id}', false)">Отклонить</button>
+      <button class="btn btn-success" onclick="decideApproval('${pending.id}', true)">✓ Разрешить</button>
+    </div>
+  `;
+  container.appendChild(div);
+}
+
+async function decideApproval(approvalId, approved) {
+  const noteEl = document.getElementById("approvalNoteInput");
+  const note = noteEl ? noteEl.value : "";
+  await api(`/api/approvals/${approvalId}/resolve`, {
+    method: "POST",
+    body: JSON.stringify({ approved, note }),
+  });
+}
+
+async function saveTaskField(field, value) {
+  if (!state.activeTaskId) return;
+  const updated = await api(`/api/tasks/${state.activeTaskId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ [field]: value }),
+  });
+  if (state.activeTaskDetail) state.activeTaskDetail.task = updated;
+  syncDrawerHeader();
+  await loadTasks();
+}
+
+async function sendAndRunTask() {
+  if (!state.activeTaskId || !state.activeTaskDetail) return;
+  const input = document.getElementById("composerInput");
+  const t = state.activeTaskDetail.task;
+  const prompt = input.value.trim() || t.description || t.title;
+  if (!prompt) return;
+
+  const agentId = document.getElementById("drawerAgent").value;
+  input.value = "";
+  state.liveStreams[state.activeTaskId] = { text: "", reasoning: "", tools: [], status: "Запуск..." };
+  state.activeTaskDetail.is_running = true;
+  syncDrawerHeader();
+  renderChatFeed();
+
+  try {
+    await api(`/api/tasks/${state.activeTaskId}/run`, {
+      method: "POST",
+      body: JSON.stringify({ prompt, agent_id: agentId }),
+    });
+  } catch (err) {
+    delete state.liveStreams[state.activeTaskId];
+    state.activeTaskDetail.is_running = false;
+    syncDrawerHeader();
+    alert("Ошибка запуска: " + err.message);
+  }
+}
+
+async function stopActiveRun() {
+  if (!state.activeTaskId) return;
+  await api(`/api/tasks/${state.activeTaskId}/stop`, { method: "POST" });
+}
+
+async function executeHandoff() {
+  if (!state.activeTaskId) return;
+  const brief = document.getElementById("handoffBrief").value.trim();
+  const targetAgentId = document.getElementById("handoffTargetAgent").value;
+  const permMode = document.getElementById("handoffPermMode").value;
+  if (!brief) {
+    alert("Заполните текст ТЗ / брифа (Handoff Brief) перед передачей исполнителю.");
+    return;
+  }
+  switchDrawerTab("chat");
+  state.liveStreams[state.activeTaskId] = { text: "", reasoning: "", tools: [], status: "Передача ТЗ и запуск..." };
+  try {
+    await api(`/api/tasks/${state.activeTaskId}/handoff`, {
+      method: "POST",
+      body: JSON.stringify({
+        target_agent_id: targetAgentId,
+        brief,
+        permission_mode: permMode,
+        auto_start: true,
+      }),
+    });
+    const detail = await api(`/api/tasks/${state.activeTaskId}/detail`);
+    state.activeTaskDetail = detail;
+    syncDrawerHeader();
+    renderChatFeed();
+  } catch (err) {
+    alert("Ошибка передачи задачи: " + err.message);
+  }
+}
+
+async function deleteCurrentTask() {
+  if (!state.activeTaskId) return;
+  if (!confirm("Удалить эту карточку задачи?")) return;
+  await api(`/api/tasks/${state.activeTaskId}`, { method: "DELETE" });
+  closeTaskDrawer();
+  await loadTasks();
+}
+
+/* Modal: New Task */
+function openNewTaskModal() {
+  if (!state.activeProjectId) {
+    alert("Сначала добавьте проект.");
+    return;
+  }
+  document.getElementById("newTaskTitle").value = "";
+  document.getElementById("newTaskDesc").value = "";
+  document.getElementById("newTaskDirInput").value = "";
+  state.newTaskWorkDirs = [];
+  state.newTaskSkillIds = [];
+  onNewTaskAgentChange();
+  renderNewTaskFoldersAndSkills();
+  document.getElementById("newTaskModal").classList.add("open");
+  setTimeout(() => document.getElementById("newTaskTitle").focus(), 50);
+}
+
+function onNewTaskAgentChange() {
+  const agentId = document.getElementById("newTaskAgent").value;
+  const ag = getAgentById(agentId);
+  if (ag && ag.permission_mode) {
+    document.getElementById("newTaskPerm").value = ag.permission_mode;
+  }
+  renderNewTaskFoldersAndSkills();
+}
+
+function addNewTaskWorkDir() {
+  const inp = document.getElementById("newTaskDirInput");
+  const val = inp.value.trim();
+  if (!val) return;
+  if (!state.newTaskWorkDirs.includes(val)) {
+    state.newTaskWorkDirs.push(val);
+  }
+  inp.value = "";
+  renderNewTaskFoldersAndSkills();
+}
+
+function renderNewTaskFoldersAndSkills() {
+  const agentId = document.getElementById("newTaskAgent").value;
+  const ag = getAgentById(agentId);
+  renderFolderChips("newTaskDirsChips", state.newTaskWorkDirs, (idx) => {
+    state.newTaskWorkDirs.splice(idx, 1);
+    renderNewTaskFoldersAndSkills();
+  });
+  renderSkillSelectorChips(
+    "newTaskSkillsChips",
+    state.newTaskSkillIds,
+    (skillId) => {
+      if (state.newTaskSkillIds.includes(skillId)) {
+        state.newTaskSkillIds = state.newTaskSkillIds.filter((x) => x !== skillId);
+      } else {
+        state.newTaskSkillIds.push(skillId);
+      }
+      renderNewTaskFoldersAndSkills();
+    },
+    ag?.skill_ids || []
+  );
+}
+
+async function submitNewTask() {
+  const title = document.getElementById("newTaskTitle").value.trim();
+  if (!title) {
+    alert("Введите название задачи.");
+    return;
+  }
+  // Auto-include typed folder if user forgot to click "+ Папка"
+  const pendingDir = document.getElementById("newTaskDirInput").value.trim();
+  if (pendingDir && !state.newTaskWorkDirs.includes(pendingDir)) {
+    state.newTaskWorkDirs.push(pendingDir);
+  }
+
+  const desc = document.getElementById("newTaskDesc").value.trim();
+  const agentId = document.getElementById("newTaskAgent").value;
+  const priority = document.getElementById("newTaskPriority").value;
+  const perm = document.getElementById("newTaskPerm").value;
+  const autoRun = document.getElementById("newTaskAutoRun").checked;
+
+  try {
+    const task = await api("/api/tasks", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: state.activeProjectId,
+        title,
+        description: desc,
+        agent_id: agentId,
+        priority,
+        permission_mode: perm,
+        work_dirs: state.newTaskWorkDirs,
+        skill_ids: state.newTaskSkillIds,
+        auto_run: autoRun,
+      }),
+    });
+    closeModal("newTaskModal");
+    await loadTasks();
+    if (autoRun) {
+      openTaskDrawer(task.id);
+    }
+  } catch (err) {
+    alert("Ошибка создания задачи: " + err.message);
+  }
+}
+
+/* Modal: Project */
+function openProjectModal() {
+  document.getElementById("projName").value = "";
+  document.getElementById("projPath").value = "";
+  document.getElementById("projDesc").value = "";
+  document.getElementById("projectModal").classList.add("open");
+}
+
+function pickFolderNative() {
+  const currentVal = document.getElementById("projPath").value.trim();
+  openFolderBrowser(currentVal, (picked) => {
+    document.getElementById("projPath").value = picked;
+    const nameInput = document.getElementById("projName");
+    if (!nameInput.value.trim()) {
+      const parts = picked.replace(/\\/g, "/").split("/").filter(Boolean);
+      nameInput.value = parts[parts.length - 1] || "Project";
+    }
+  });
+}
+
+async function submitNewProject() {
+  const name = document.getElementById("projName").value.trim();
+  const path = document.getElementById("projPath").value.trim();
+  const description = document.getElementById("projDesc").value.trim();
+  if (!name || !path) {
+    alert("Укажите название и путь к папке проекта.");
+    return;
+  }
+  try {
+    const proj = await api("/api/projects", {
+      method: "POST",
+      body: JSON.stringify({ name, path, description }),
+    });
+    state.projects.push(proj);
+    closeModal("projectModal");
+    await selectProject(proj.id);
+  } catch (err) {
+    alert("Ошибка: " + err.message);
+  }
+}
+
+/* Modal: Git */
+async function openGitModal() {
+  if (!state.activeProjectId) return;
+  toggleMobileSidebar(false);
+  document.getElementById("gitModal").classList.add("open");
+  const body = document.getElementById("gitModalBody");
+  body.innerHTML = "Чтение статуса Git...";
+  try {
+    const info = await api(`/api/projects/${state.activeProjectId}/git`);
+    if (!info.is_git) {
+      body.innerHTML = `<div style="color:var(--warn);">${escapeHtml(info.error || "Папка проекта не инициализирована как Git-репозиторий.")}</div>`;
+      return;
+    }
+    const filesHtml = info.files.length
+      ? info.files.map((f) => `<div><code>${escapeHtml(f.status)}</code> ${escapeHtml(f.path)}</div>`).join("")
+      : `<div style="color:var(--success);">Рабочее дерево чистое — незакоммиченных изменений нет.</div>`;
+
+    const coloredDiff = (info.diff || "")
+      .split("\n")
+      .map((line) => {
+        const esc = escapeHtml(line);
+        if (line.startsWith("+") && !line.startsWith("+++")) return `<span class="diff-add">${esc}</span>`;
+        if (line.startsWith("-") && !line.startsWith("---")) return `<span class="diff-del">${esc}</span>`;
+        if (line.startsWith("@@")) return `<span class="diff-hunk">${esc}</span>`;
+        return esc;
+      })
+      .join("\n");
+
+    body.innerHTML = `
+      <div style="margin-bottom:12px;">Ветка: <b>${escapeHtml(info.branch)}</b> · Изменённых файлов: <b>${info.files.length}</b></div>
+      <div style="background:var(--bg-surface); padding:10px 12px; border-radius:6px; margin-bottom:12px; font-size:12.5px; max-height:130px; overflow:auto;">
+        ${filesHtml}
+      </div>
+      ${coloredDiff ? `<div class="diff-box">${coloredDiff}</div>` : ""}
+    `;
+  } catch (err) {
+    body.innerHTML = `<div style="color:var(--danger);">Ошибка: ${escapeHtml(err.message)}</div>`;
+  }
+}
+
+/* Modal: Skills Manager */
+function openSkillsModal() {
+  toggleMobileSidebar(false);
+  renderSkillsList();
+  resetSkillForm();
+  document.getElementById("skillsModal").classList.add("open");
+}
+
+function renderSkillsList() {
+  const wrap = document.getElementById("skillsListContainer");
+  wrap.innerHTML = "";
+  if (!state.skills.length) {
+    wrap.innerHTML = `<div style="color:var(--text-dim);">Список скиллов пуст. Создайте первый скилл ниже или импортируйте SKILL.md.</div>`;
+    return;
+  }
+  state.skills.forEach((sk) => {
+    const div = document.createElement("div");
+    div.style.cssText = "background:var(--bg-surface); border:1px solid var(--border); border-radius:8px; padding:12px;";
+    div.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px;">
+        <div>
+          <b>🧩 ${escapeHtml(sk.name)}</b>
+          <span class="role-badge" style="margin-left:8px;">${escapeHtml(sk.category)}</span>
+        </div>
+        <div class="row-inline">
+          <button class="btn btn-sm" onclick="editSkill('${sk.id}')">Изменить</button>
+          <button class="btn btn-sm btn-danger" onclick="removeSkill('${sk.id}')">Удалить</button>
+        </div>
+      </div>
+      ${sk.description ? `<div style="font-size:12.5px; color:var(--text-muted); margin-bottom:6px;">${escapeHtml(sk.description)}</div>` : ""}
+      <details style="font-size:12px; color:var(--text-dim);">
+        <summary style="cursor:pointer;">Показать инструкции скилла</summary>
+        <div style="margin-top:6px; white-space:pre-wrap; color:var(--text-main); background:var(--bg-app); padding:8px; border-radius:6px;">${escapeHtml(sk.instructions)}</div>
+      </details>
+    `;
+    wrap.appendChild(div);
+  });
+}
+
+function editSkill(skillId) {
+  const sk = state.skills.find((s) => s.id === skillId);
+  if (!sk) return;
+  document.getElementById("editSkillId").value = sk.id;
+  document.getElementById("skillNameInput").value = sk.name;
+  document.getElementById("skillCategoryInput").value = sk.category || "Общее";
+  document.getElementById("skillDescInput").value = sk.description || "";
+  document.getElementById("skillInstructionsInput").value = sk.instructions || "";
+  document.getElementById("skillFormTitle").textContent = `✎ Редактирование скилла: ${sk.name}`;
+  document.getElementById("btnCancelSkillEdit").style.display = "inline-flex";
+}
+
+function resetSkillForm() {
+  document.getElementById("editSkillId").value = "";
+  document.getElementById("skillNameInput").value = "";
+  document.getElementById("skillCategoryInput").value = "Общее";
+  document.getElementById("skillDescInput").value = "";
+  document.getElementById("skillInstructionsInput").value = "";
+  document.getElementById("skillImportPathInput").value = "";
+  document.getElementById("skillFormTitle").textContent = "+ Добавить новый скилл";
+  document.getElementById("btnCancelSkillEdit").style.display = "none";
+}
+
+async function saveSkillForm() {
+  const editId = document.getElementById("editSkillId").value;
+  const name = document.getElementById("skillNameInput").value.trim();
+  const category = document.getElementById("skillCategoryInput").value.trim() || "Общее";
+  const description = document.getElementById("skillDescInput").value.trim();
+  const instructions = document.getElementById("skillInstructionsInput").value.trim();
+
+  if (!name || !instructions) {
+    alert("Заполните название и инструкции скилла.");
+    return;
+  }
+
+  if (editId) {
+    const updated = await api(`/api/skills/${editId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name, category, description, instructions }),
+    });
+    const idx = state.skills.findIndex((s) => s.id === editId);
+    if (idx >= 0) state.skills[idx] = updated;
+  } else {
+    const created = await api("/api/skills", {
+      method: "POST",
+      body: JSON.stringify({ name, category, description, instructions }),
+    });
+    state.skills.push(created);
+  }
+  resetSkillForm();
+  renderSkillsList();
+  if (state.activeTaskDetail) syncDrawerHeader();
+}
+
+async function removeSkill(skillId) {
+  if (!confirm("Удалить этот скилл?")) return;
+  await api(`/api/skills/${skillId}`, { method: "DELETE" });
+  state.skills = state.skills.filter((s) => s.id !== skillId);
+  renderSkillsList();
+  if (state.activeTaskDetail) syncDrawerHeader();
+}
+
+async function importSkillFromFile(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  const text = await file.text();
+  const fallback = file.name.replace(/\.(md|txt)$/i, "") || "Импортированный скилл";
+  try {
+    const res = await api("/api/skills/import", {
+      method: "POST",
+      body: JSON.stringify({ markdown: text, fallback_name: fallback }),
+    });
+    const list = Array.isArray(res.imported) ? res.imported : [res];
+    state.skills.push(...list);
+    renderSkillsList();
+  } catch (err) {
+    alert("Ошибка импорта скилла: " + err.message);
+  } finally {
+    event.target.value = "";
+  }
+}
+
+async function importSkillByPath() {
+  const inp = document.getElementById("skillImportPathInput");
+  const btn = document.getElementById("btnImportSkillUrl");
+  const val = inp.value.trim();
+  if (!val) {
+    alert("Вставьте ссылку на GitHub (репозиторий, папку или SKILL.md) либо путь к файлу.");
+    return;
+  }
+  const isUrl = /^https?:\/\//i.test(val);
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Загрузка...";
+  }
+  try {
+    const res = await api("/api/skills/import", {
+      method: "POST",
+      body: JSON.stringify(isUrl ? { url: val } : { file_path: val }),
+    });
+    const list = Array.isArray(res.imported) ? res.imported : [res];
+    state.skills.push(...list);
+    inp.value = "";
+    renderSkillsList();
+    if (list.length > 1) {
+      alert(`Успешно импортировано скиллов: ${list.length}`);
+    }
+  } catch (err) {
+    alert("Ошибка импорта: " + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "⬇ Импортировать";
+    }
+  }
+}
+
+/* Modal: Agents & Roles Manager */
+function openAgentsModal() {
+  toggleMobileSidebar(false);
+  renderAgentsList();
+  resetAgentForm();
+  document.getElementById("agentsModal").classList.add("open");
+}
+
+function renderAgentsList() {
+  const wrap = document.getElementById("agentsListContainer");
+  wrap.innerHTML = "";
+  state.agents.forEach((a) => {
+    const skillNames = (a.skill_ids || [])
+      .map((id) => state.skills.find((s) => s.id === id)?.name)
+      .filter(Boolean);
+    const dirsInfo = (a.work_dirs || []).length ? `<div style="font-size:11.5px; color:#93c5fd; margin-top:4px;">📁 Папки: ${escapeHtml(a.work_dirs.join(", "))}</div>` : "";
+    const skillsInfo = skillNames.length ? `<div style="font-size:11.5px; color:#6ee7b7; margin-top:4px;">🧩 Скиллы: ${escapeHtml(skillNames.join(", "))}</div>` : "";
+
+    const item = document.createElement("div");
+    item.style.cssText = "background:var(--bg-surface); border:1px solid var(--border); border-radius:8px; padding:12px;";
+    item.innerHTML = `
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:6px;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <b>${escapeHtml(a.name)}</b>
+          <span class="engine-tag engine-${a.engine}">${escapeHtml(a.engine)}</span>
+          <span class="role-badge">${escapeHtml(getRoleLabel(a.role))}</span>
+        </div>
+        <div class="row-inline">
+          <button class="btn btn-sm" onclick="editAgent('${a.id}')">Изменить</button>
+          <button class="btn btn-sm btn-danger" onclick="removeAgent('${a.id}')">Удалить</button>
+        </div>
+      </div>
+      <div style="font-size:12px; color:var(--text-muted); white-space:pre-wrap;">${escapeHtml(a.system_prompt)}</div>
+      ${skillsInfo}
+      ${dirsInfo}
+    `;
+    wrap.appendChild(item);
+  });
+}
+
+function renderAgentFormExtras() {
+  renderSkillSelectorChips("agentFormSkillsChips", state.agentFormSkillIds, (skillId) => {
+    if (state.agentFormSkillIds.includes(skillId)) {
+      state.agentFormSkillIds = state.agentFormSkillIds.filter((x) => x !== skillId);
+    } else {
+      state.agentFormSkillIds.push(skillId);
+    }
+    renderAgentFormExtras();
+  });
+  renderFolderChips("agentFormDirsChips", state.agentFormWorkDirs, (idx) => {
+    state.agentFormWorkDirs.splice(idx, 1);
+    renderAgentFormExtras();
+  });
+}
+
+function addAgentFormWorkDir() {
+  const inp = document.getElementById("agentFormDirInput");
+  const val = inp.value.trim();
+  if (!val) return;
+  if (!state.agentFormWorkDirs.includes(val)) {
+    state.agentFormWorkDirs.push(val);
+  }
+  inp.value = "";
+  renderAgentFormExtras();
+}
+
+function editAgent(agentId) {
+  const a = getAgentById(agentId);
+  if (!a) return;
+  document.getElementById("editAgentId").value = a.id;
+  document.getElementById("newAgentName").value = a.name;
+  document.getElementById("newAgentEngine").value = a.engine;
+  document.getElementById("newAgentRole").value = a.role || "developer";
+  document.getElementById("newAgentModel").value = a.model || "";
+  document.getElementById("newAgentPerm").value = a.permission_mode || "ask_approval";
+  document.getElementById("newAgentPrompt").value = a.system_prompt || "";
+  state.agentFormSkillIds = [...(a.skill_ids || [])];
+  state.agentFormWorkDirs = [...(a.work_dirs || [])];
+  document.getElementById("agentFormTitle").textContent = `✎ Редактирование агента: ${a.name}`;
+  document.getElementById("btnCancelAgentEdit").style.display = "inline-flex";
+  renderAgentFormExtras();
+  document.getElementById("agentEditorBox").scrollIntoView({ behavior: "smooth" });
+}
+
+function resetAgentForm() {
+  document.getElementById("editAgentId").value = "";
+  document.getElementById("newAgentName").value = "";
+  document.getElementById("newAgentEngine").value = "qwen";
+  document.getElementById("newAgentRole").value = "developer";
+  document.getElementById("newAgentModel").value = "";
+  document.getElementById("newAgentPerm").value = "ask_approval";
+  document.getElementById("newAgentPrompt").value = "";
+  document.getElementById("agentFormDirInput").value = "";
+  state.agentFormSkillIds = [];
+  state.agentFormWorkDirs = [];
+  document.getElementById("agentFormTitle").textContent = "+ Создать нового специализированного агента";
+  document.getElementById("btnCancelAgentEdit").style.display = "none";
+  renderAgentFormExtras();
+}
+
+async function saveAgentForm() {
+  const editId = document.getElementById("editAgentId").value;
+  const name = document.getElementById("newAgentName").value.trim();
+  const engine = document.getElementById("newAgentEngine").value;
+  const role = document.getElementById("newAgentRole").value;
+  const model = document.getElementById("newAgentModel").value.trim();
+  const permission_mode = document.getElementById("newAgentPerm").value;
+  const system_prompt = document.getElementById("newAgentPrompt").value.trim();
+
+  const pendingDir = document.getElementById("agentFormDirInput").value.trim();
+  if (pendingDir && !state.agentFormWorkDirs.includes(pendingDir)) {
+    state.agentFormWorkDirs.push(pendingDir);
+  }
+
+  if (!name) {
+    alert("Введите имя агента.");
+    return;
+  }
+
+  const payload = {
+    name,
+    engine,
+    role,
+    model,
+    permission_mode,
+    system_prompt,
+    skill_ids: state.agentFormSkillIds,
+    work_dirs: state.agentFormWorkDirs,
+  };
+
+  if (editId) {
+    const updated = await api(`/api/agents/${editId}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+    const idx = state.agents.findIndex((a) => a.id === editId);
+    if (idx >= 0) state.agents[idx] = updated;
+  } else {
+    const created = await api("/api/agents", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    state.agents.push(created);
+  }
+
+  populateAgentDropdowns();
+  renderBoard();
+  renderAgentsList();
+  resetAgentForm();
+  if (state.activeTaskDetail) syncDrawerHeader();
+}
+
+async function removeAgent(agentId) {
+  if (!confirm("Удалить профиль этого агента?")) return;
+  await api(`/api/agents/${agentId}`, { method: "DELETE" });
+  state.agents = state.agents.filter((a) => a.id !== agentId);
+  populateAgentDropdowns();
+  renderAgentsList();
+  renderBoard();
+}
+
+/* Modal: Settings, QR & Internet Tunnel */
+let remoteAccessData = null;
+
+async function openSettingsModal() {
+  toggleMobileSidebar(false);
+  const s = state.bootstrapSettings;
+  document.getElementById("setLmUrl").value = s.lm_studio_url || "http://127.0.0.1:8080/v1";
+  document.getElementById("setQwenModel").value = s.default_qwen_model || "";
+  document.getElementById("setAgyBin").value = s.agy_bin || "";
+  document.getElementById("setCursorBin").value = s.cursor_agent_bin || "";
+
+  document.getElementById("settingsModal").classList.add("open");
+  refreshDiagnostics();
+  await refreshRemoteAccessInfo();
+}
+
+async function refreshRemoteAccessInfo() {
+  try {
+    remoteAccessData = await api("/api/remote-access");
+    applyRemoteAccessUi(remoteAccessData);
+  } catch (_) {}
+}
+
+function applyRemoteAccessUi(info) {
+  remoteAccessData = info;
+  const sel = document.getElementById("lanEntrySelect");
+  sel.innerHTML = "";
+  const entries = info.lan_entries || [];
+  if (!entries.length) {
+    const opt = document.createElement("option");
+    opt.value = "0";
+    opt.textContent = info.local_url;
+    sel.appendChild(opt);
+    document.getElementById("lanQrBox").innerHTML = "";
+    const lnk = document.getElementById("lanActiveLink");
+    lnk.href = info.local_url;
+    lnk.textContent = info.local_url;
+  } else {
+    entries.forEach((e, idx) => {
+      const opt = document.createElement("option");
+      opt.value = String(idx);
+      opt.textContent = `${e.url} (${e.kind})`;
+      sel.appendChild(opt);
+    });
+    renderSelectedLanQr();
+  }
+
+  document.getElementById("remoteTokenPreview").textContent = info.access_token || "";
+
+  const t = info.tunnel || {};
+  const badge = document.getElementById("tunnelStatusBadge");
+  const btn = document.getElementById("btnToggleTunnel");
+  const zone = document.getElementById("tunnelActiveZone");
+
+  if (t.running && t.auth_url) {
+    badge.textContent = `● Онлайн (${t.provider})`;
+    badge.style.background = "rgba(16, 185, 129, 0.2)";
+    badge.style.color = "#6ee7b7";
+    btn.textContent = "■ Выключить";
+    btn.className = "btn btn-danger";
+    zone.style.display = "flex";
+    document.getElementById("tunnelQrBox").innerHTML = t.qr_svg || "";
+    const tLink = document.getElementById("tunnelActiveLink");
+    tLink.href = t.auth_url;
+    tLink.textContent = t.public_url;
+  } else {
+    badge.textContent = t.running ? "Подключение..." : "Выключен";
+    badge.style.background = "rgba(148, 163, 184, 0.15)";
+    badge.style.color = "var(--text-muted)";
+    btn.textContent = "🌐 Включить";
+    btn.className = "btn btn-primary";
+    zone.style.display = "none";
+  }
+}
+
+function renderSelectedLanQr() {
+  if (!remoteAccessData || !remoteAccessData.lan_entries?.length) return;
+  const idx = parseInt(document.getElementById("lanEntrySelect").value || "0", 10) || 0;
+  const entry = remoteAccessData.lan_entries[idx] || remoteAccessData.lan_entries[0];
+  document.getElementById("lanQrBox").innerHTML = entry.qr_svg || "";
+  const lnk = document.getElementById("lanActiveLink");
+  lnk.href = entry.url;
+  lnk.textContent = entry.url;
+}
+
+async function toggleInternetTunnel() {
+  const btn = document.getElementById("btnToggleTunnel");
+  const isRunning = remoteAccessData?.tunnel?.running;
+  const provider = document.getElementById("tunnelProviderSelect").value;
+  btn.disabled = true;
+  btn.textContent = isRunning ? "Остановка..." : "Запуск (~5 сек)...";
+  try {
+    const info = isRunning
+      ? await api("/api/tunnel/stop", { method: "POST" })
+      : await api("/api/tunnel/start", {
+          method: "POST",
+          body: JSON.stringify({ provider }),
+        });
+    applyRemoteAccessUi(info);
+    if (!isRunning && info.tunnel?.error) {
+      alert(info.tunnel.error);
+    }
+  } catch (err) {
+    alert("Ошибка туннеля: " + err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function rotateAccessToken() {
+  if (!confirm("Сгенерировать новый секретный ключ? Старый интернет QR-код перестанет действовать.")) return;
+  const info = await api("/api/remote-access/rotate-token", { method: "POST" });
+  applyRemoteAccessUi(info);
+}
+
+async function copyTextValue(val) {
+  if (!val) return;
+  try {
+    await navigator.clipboard.writeText(val);
+  } catch (_) {}
+}
+
+async function saveSettings() {
+  const payload = {
+    lm_studio_url: document.getElementById("setLmUrl").value.trim(),
+    default_qwen_model: document.getElementById("setQwenModel").value.trim(),
+    agy_bin: document.getElementById("setAgyBin").value.trim(),
+    cursor_agent_bin: document.getElementById("setCursorBin").value.trim(),
+  };
+  await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
+  Object.assign(state.bootstrapSettings, payload);
+  await refreshDiagnostics();
+  closeModal("settingsModal");
+}
+
+async function openExternal(action) {
+  if (!state.activeProjectId) return;
+  try {
+    await api(`/api/projects/${state.activeProjectId}/open`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    });
+  } catch (err) {
+    alert("Не удалось запустить: " + err.message);
+  }
+}
+
+function closeModal(id) {
+  document.getElementById(id).classList.remove("open");
+}
+
+function handleBackdropClick(event, id, fn) {
+  if (event.target.id === id) fn();
+}
+
+function toggleMobileSidebar(forceState) {
+  const sb = document.getElementById("sidebar");
+  const bd = document.getElementById("mobileSidebarBackdrop");
+  const shouldOpen = typeof forceState === "boolean" ? forceState : !sb.classList.contains("mobile-open");
+  sb.classList.toggle("mobile-open", shouldOpen);
+  if (bd) bd.classList.toggle("open", shouldOpen);
+}
+
+window.addEventListener("DOMContentLoaded", initApp);
