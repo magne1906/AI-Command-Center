@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable, Optional
 import httpx
 
 from ..git_tools import get_git_overview, resolve_safe_path
+from ..i18n import translate_descriptions, tr
 
 IGNORED_DIRS = {
     ".git",
@@ -33,12 +34,12 @@ QWEN_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "list_files",
-            "description": "Показать список файлов и папок внутри директории проекта.",
+            "description": "List files and folders inside a project directory.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Относительный путь от корня проекта (по умолчанию '.')"},
-                    "max_depth": {"type": "integer", "description": "Глубина обхода (1..4, по умолчанию 2)"},
+                    "path": {"type": "string", "description": "Path relative to the project root (default '.')"},
+                    "max_depth": {"type": "integer", "description": "Walk depth (1..4, default 2)"},
                 },
             },
         },
@@ -47,13 +48,13 @@ QWEN_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "read_file",
-            "description": "Прочитать содержимое текстового файла проекта по диапазону строк.",
+            "description": "Read a text file from the project, limited to a line range.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Относительный путь к файлу"},
-                    "start_line": {"type": "integer", "description": "Начальная строка (1-based, по умолчанию 1)"},
-                    "end_line": {"type": "integer", "description": "Конечная строка (по умолчанию 250)"},
+                    "path": {"type": "string", "description": "Path to the file, relative to the working folder"},
+                    "start_line": {"type": "integer", "description": "First line to read (1-based, default 1)"},
+                    "end_line": {"type": "integer", "description": "Last line to read (default 250)"},
                 },
                 "required": ["path"],
             },
@@ -63,13 +64,13 @@ QWEN_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "search_code",
-            "description": "Найти подстроку или идентификатор во всех текстовых файлах проекта или указанной папки.",
+            "description": "Find a substring or identifier in the project's text files, or in one folder.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Искомая строка"},
-                    "file_pattern": {"type": "string", "description": "Glob-фильтр имён файлов, например '*.py' или '*.ts'"},
-                    "path": {"type": "string", "description": "Папка для поиска (по умолчанию '.')"},
+                    "query": {"type": "string", "description": "Text to find"},
+                    "file_pattern": {"type": "string", "description": "File-name glob, for example '*.py' or '*.ts'"},
+                    "path": {"type": "string", "description": "Folder to search (default '.')"},
                 },
                 "required": ["query"],
             },
@@ -79,7 +80,7 @@ QWEN_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "git_diff",
-            "description": "Получить текущий статус и git diff проекта.",
+            "description": "Read the current git status and diff.",
             "parameters": {"type": "object", "properties": {}},
         },
     },
@@ -87,12 +88,12 @@ QWEN_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "write_file",
-            "description": "Создать новый файл или полностью перезаписать существующий файл в проекте.",
+            "description": "Create a file or replace an existing file completely.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Относительный путь к файлу"},
-                    "content": {"type": "string", "description": "Полное новое содержимое файла"},
+                    "path": {"type": "string", "description": "Path to the file, relative to the working folder"},
+                    "content": {"type": "string", "description": "Full new contents of the file"},
                 },
                 "required": ["path", "content"],
             },
@@ -102,13 +103,13 @@ QWEN_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "replace_in_file",
-            "description": "Точечно заменить фрагмент old_text на new_text в существующем файле.",
+            "description": "Replace one exact old_text fragment with new_text in an existing file.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "path": {"type": "string", "description": "Относительный путь к файлу"},
-                    "old_text": {"type": "string", "description": "Точный исходный фрагмент текста"},
-                    "new_text": {"type": "string", "description": "Новый фрагмент текста"},
+                    "path": {"type": "string", "description": "Path to the file, relative to the working folder"},
+                    "old_text": {"type": "string", "description": "Exact current text fragment"},
+                    "new_text": {"type": "string", "description": "New text fragment"},
                 },
                 "required": ["path", "old_text", "new_text"],
             },
@@ -118,11 +119,11 @@ QWEN_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "run_powershell",
-            "description": "Выполнить команду Windows PowerShell в корне проекта (тесты, сборка, линтер).",
+            "description": "Run a Windows PowerShell command in the project (tests, build, linter).",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "command": {"type": "string", "description": "Команда PowerShell для выполнения"},
+                    "command": {"type": "string", "description": "PowerShell command to run"},
                 },
                 "required": ["command"],
             },
@@ -238,9 +239,9 @@ def _exec_list_files(project_path: str, args: dict[str, Any]) -> str:
     target = _resolve_read_path(project_path, rel)
     root = target if Path(rel).is_absolute() and target.is_dir() else Path(project_path).resolve()
     if not target.exists():
-        return f"Путь не найден: {rel}"
+        return tr("Path not found: {path}", path=rel)
     if target.is_file():
-        return f"Файл: {target} ({target.stat().st_size} байт)"
+        return tr("File: {path} ({size} bytes)", path=target, size=target.stat().st_size)
 
     lines: list[str] = []
 
@@ -264,11 +265,11 @@ def _exec_list_files(project_path: str, args: dict[str, Any]) -> str:
             else:
                 lines.append(f"[FILE] {rel_entry} ({entry.stat().st_size} B)")
             if len(lines) >= 250:
-                lines.append("... (список сокращён до 250 элементов)")
+                lines.append(tr("... (list truncated at 250 entries)"))
                 return
 
     walk(target, 1)
-    return "\n".join(lines) if lines else "(папка пуста)"
+    return "\n".join(lines) if lines else tr("(folder is empty)")
 
 
 def _exec_read_file(project_path: str, args: dict[str, Any]) -> str:
@@ -277,15 +278,15 @@ def _exec_read_file(project_path: str, args: dict[str, Any]) -> str:
     end = max(start, min(start + 220, int(args.get("end_line", start + 179) or (start + 179))))
     target = _resolve_read_path(project_path, rel)
     if not target.is_file():
-        return f"Файл не найден: {rel}"
+        return tr("File not found: {path}", path=rel)
     text = target.read_text(encoding="utf-8", errors="replace")
     all_lines = text.splitlines()
     total = len(all_lines)
     chunk = all_lines[start - 1 : end]
     numbered = "\n".join(f"{idx}: {line[:240]}" for idx, line in enumerate(chunk, start=start))
-    out = f"Файл: {rel} (строки {start}..{min(end, total)} из {total})\n{numbered}"
+    out = tr("File: {path} (lines {start}..{end} of {total})", path=rel, start=start, end=min(end, total), total=total) + "\n" + numbered
     if len(out) > 9000:
-        out = out[:9000] + "\n... [фрагмент ограничен 9000 симв. для экономии контекста]"
+        out = out[:9000] + "\n" + tr("... [fragment truncated at 9000 characters]")
     return out
 
 
@@ -294,10 +295,10 @@ def _exec_search_code(project_path: str, args: dict[str, Any]) -> str:
     pattern = str(args.get("file_pattern", "*") or "*")
     search_dir = str(args.get("path", ".") or ".")
     if not query:
-        return "Пустой поисковый запрос."
+        return tr("Empty search query.")
     root = _resolve_read_path(project_path, search_dir)
     if not root.is_dir():
-        return f"Папка не найдена: {search_dir}"
+        return tr("Folder not found: {path}", path=search_dir)
     hits: list[str] = []
     q_lower = query.lower()
 
@@ -318,9 +319,9 @@ def _exec_search_code(project_path: str, args: dict[str, Any]) -> str:
                     rel = fpath.relative_to(root).as_posix()
                     hits.append(f"{rel}:{lineno}: {line.strip()[:180]}")
                     if len(hits) >= 80:
-                        hits.append("... (показаны первые 80 совпадений)")
+                        hits.append(tr("... (first 80 matches shown)"))
                         return "\n".join(hits)
-    return "\n".join(hits) if hits else f"Совпадений для '{query}' не найдено."
+    return "\n".join(hits) if hits else tr("No matches for '{query}'.", query=query)
 
 
 def _build_diff_preview(old_content: str, new_content: str, rel_path: str) -> str:
@@ -332,7 +333,7 @@ def _build_diff_preview(old_content: str, new_content: str, rel_path: str) -> st
         lineterm="",
     )
     text = "\n".join(diff)
-    return text[:6000] if text else "(без текстовых отличий)"
+    return text[:6000] if text else tr("(no text changes)")
 
 
 ApprovalCallback = Callable[[str, str, dict[str, Any]], Awaitable[tuple[bool, str]]]
@@ -358,13 +359,13 @@ async def execute_qwen_tool(
         if tool_name == "git_diff":
             info = await asyncio.to_thread(get_git_overview, effective_root)
             if not info.get("is_git"):
-                return info.get("error") or "Папка проекта не является Git-репозиторием."
+                return info.get("error") or tr("The project folder is not a Git repository.")
             files_str = "\n".join(f"{f['status']} {f['path']}" for f in info.get("files", []))
-            return f"Ветка: {info.get('branch')}\nИзменённые файлы:\n{files_str or '(чисто)'}\n\nDiff:\n{info.get('diff', '')[:12000]}"
+            return tr("Branch: {branch}", branch=info.get("branch")) + "\n" + tr("Changed files:") + "\n" + (files_str or tr("(clean)")) + "\n\nDiff:\n" + info.get("diff", "")[:12000]
 
         if tool_name == "write_file":
             if permission_mode == "read_only":
-                return "ОШИБКА ДОСТУПА: Карточка в режиме 'Только чтение / Архитектор'. Запись файлов запрещена."
+                return tr("ACCESS DENIED: This card is read-only. Writing files is not allowed.")
             rel = str(args.get("path", ""))
             new_content = str(args.get("content", ""))
             target = resolve_safe_path(effective_root, rel, allowed_dirs=allowed_dirs)
@@ -372,61 +373,61 @@ async def execute_qwen_tool(
             preview = _build_diff_preview(old_content, new_content, rel)
 
             if permission_mode == "ask_approval":
-                action_word = "Перезаписать файл" if target.exists() else "Создать файл"
+                action_word = tr("Overwrite file") if target.exists() else tr("Create file")
                 approved, note = await request_approval(
                     "write_file",
-                    f"{action_word}: {target} ({len(new_content)} симв.)",
+                    tr("{action}: {path} ({count} characters)", action=action_word, path=target, count=len(new_content)),
                     {"path": str(target), "diff": preview},
                 )
                 if not approved:
-                    return f"Пользователь отклонил запись файла '{rel}'. Комментарий: {note or 'без комментария'}"
+                    return tr("The user rejected writing '{path}'. Note: {note}", path=rel, note=note or tr("no comment"))
 
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(new_content, encoding="utf-8")
-            return f"Успешно записан файл {target} ({len(new_content)} символов)."
+            return tr("Wrote file {path} ({count} characters).", path=target, count=len(new_content))
 
         if tool_name == "replace_in_file":
             if permission_mode == "read_only":
-                return "ОШИБКА ДОСТУПА: Карточка в режиме 'Только чтение / Архитектор'. Редактирование запрещено."
+                return tr("ACCESS DENIED: This card is read-only. Editing is not allowed.")
             rel = str(args.get("path", ""))
             old_text = str(args.get("old_text", ""))
             new_text = str(args.get("new_text", ""))
             target = resolve_safe_path(effective_root, rel, allowed_dirs=allowed_dirs)
             if not target.is_file():
-                return f"Файл не найден: {rel}"
+                return tr("File not found: {path}", path=rel)
             current = target.read_text(encoding="utf-8", errors="replace")
             if old_text not in current:
-                return f"Фрагмент old_text не найден в файле {rel}. Прочитайте актуальное содержимое через read_file."
+                return tr("old_text was not found in {path}. Read the file again with read_file.", path=rel)
             updated = current.replace(old_text, new_text, 1)
             preview = _build_diff_preview(current, updated, rel)
 
             if permission_mode == "ask_approval":
                 approved, note = await request_approval(
                     "replace_in_file",
-                    f"Изменить файл: {target}",
+                    tr("Edit file: {path}", path=target),
                     {"path": str(target), "diff": preview},
                 )
                 if not approved:
-                    return f"Пользователь отклонил правку '{rel}'. Комментарий: {note or 'без комментария'}"
+                    return tr("The user rejected the edit to '{path}'. Note: {note}", path=rel, note=note or tr("no comment"))
 
             target.write_text(updated, encoding="utf-8")
-            return f"Правка успешно применена к файлу {target}."
+            return tr("Edit applied successfully to {path}.", path=target)
 
         if tool_name == "run_powershell":
             if permission_mode == "read_only":
-                return "ОШИБКА ДОСТУПА: В режиме 'Только чтение / Архитектор' запуск команд запрещён."
+                return tr("ACCESS DENIED: This card is read-only. Running commands is not allowed.")
             command = str(args.get("command", "")).strip()
             if not command:
-                return "Пустая команда."
+                return tr("Empty command.")
 
             if permission_mode in ("ask_approval", "auto_edit"):
                 approved, note = await request_approval(
                     "run_powershell",
-                    f"Выполнить PowerShell в {effective_root}: {command[:110]}",
+                    tr("Run PowerShell in {folder}: {command}", folder=effective_root, command=command[:110]),
                     {"command": command, "cwd": effective_root},
                 )
                 if not approved:
-                    return f"Пользователь отклонил выполнение команды. Комментарий: {note or 'без комментария'}"
+                    return tr("The user rejected the command. Note: {note}", note=note or tr("no comment"))
 
             def _run_ps() -> str:
                 proc = subprocess.run(
@@ -443,9 +444,9 @@ async def execute_qwen_tool(
 
             return await asyncio.to_thread(_run_ps)
 
-        return f"Неизвестный инструмент: {tool_name}"
+        return tr("Unknown tool: {name}", name=tool_name)
     except Exception as exc:
-        return f"Ошибка выполнения инструмента {tool_name}: {exc}"
+        return tr("Tool {name} failed: {error}", name=tool_name, error=exc)
 
 
 def _estimate_messages_chars(messages: list[dict[str, Any]]) -> int:
@@ -483,7 +484,7 @@ def _compact_context_messages(messages: list[dict[str, Any]], max_chars: int, ag
         if len(content) > snippet_limit + 100:
             messages[idx]["content"] = (
                 content[:snippet_limit]
-                + f"\n... [сокращено ({len(content)} симв.) для удержания в окне контекста модели]"
+                + "\n" + tr("... [truncated ({count} characters) to fit the model context]", count=len(content))
             )
         if not aggressive and _estimate_messages_chars(messages) <= max_chars:
             return
@@ -522,14 +523,13 @@ async def _run_final_synthesis(
     step_num: int,
     on_event: EventCallback,
 ) -> str:
-    await on_event("status", {"detail": f"Qwen ({chosen_model}) формирует итоговый отчёт по собранным данным..."})
+    await on_event("status", {"detail": tr("Qwen ({model}) is writing the final report...", model=chosen_model)})
     _compact_context_messages(api_messages, int(max_chars_budget * 0.82), aggressive=True)
     synth_messages = list(api_messages) + [
         {
             "role": "user",
             "content": (
-                "Инструментальный сбор данных завершён. Не вызывай больше инструменты — "
-                "на основе всей уже прочитанной информации составь подробный, структурированный итоговый ответ пользователю."
+                tr("Tool collection is finished. Do not call any more tools. Using everything already read, write a clear structured answer for the user.")
             ),
         }
     ]
@@ -542,7 +542,7 @@ async def _run_final_synthesis(
     async with client.stream("POST", endpoint, headers=headers, json=synth_payload) as resp:
         if resp.status_code >= 400:
             err_body = (await resp.aread()).decode("utf-8", errors="replace")
-            raise RuntimeError(f"Ошибка Qwen API при формировании отчёта (HTTP {resp.status_code}): {err_body[:500]}")
+            raise RuntimeError(tr("Qwen API error while writing the report (HTTP {status}): {body}", status=resp.status_code, body=err_body[:500]))
         async for raw_line in resp.aiter_lines():
             line = raw_line.strip()
             if not line or line.startswith(":") or not line.startswith("data:"):
@@ -600,23 +600,22 @@ async def run_qwen_agent(
         context_tokens = 32768
     else:
         raise RuntimeError(
-            f"Сервер ИИ недоступен ({base_url}): {status.get('error') or 'нет ответа'}. "
-            "Проверьте, что локальный сервер (PolyStrata :8080, Ollama :11434, LM Studio :1234 или свой URL) запущен."
+            tr("The model server is unreachable ({url}): {error}. Check that the local server (PolyStrata :8080, Ollama :11434, LM Studio :1234, or your own URL) is running.", url=base_url, error=status.get("error") or tr("no response"))
         )
 
     input_tokens_budget = max(8000, int(context_tokens * 0.68) - 1800)
     max_chars_budget = input_tokens_budget * 2
 
     if not chosen_model:
-        raise RuntimeError("На сервере ИИ не найдена активная модель. Укажите имя модели в настройках агента.")
+        raise RuntimeError(tr("No active model was found on the server. Set the model name in the agent settings."))
 
-    await on_event("status", {"detail": f"Модель ({chosen_model}) анализирует проект..."})
+    await on_event("status", {"detail": tr("Model ({model}) is reading the project...", model=chosen_model)})
 
     mode_label = {
-        "read_only": "ТОЛЬКО ЧТЕНИЕ (Архитектор/Ревьюер) — не изменяй файлы и не запускай команды.",
-        "ask_approval": "С ПОДТВЕРЖДЕНИЕМ — правки файлов и команды проходят подтверждение пользователя.",
-        "auto_edit": "АВТО-ПРАВКИ — редактирование файлов разрешено сразу, команды терминала требуют подтверждения.",
-        "full_auto": "ПОЛНЫЙ АВТОПИЛОТ — все инструменты разрешены автоматически.",
+        "read_only": tr("READ ONLY — do not change files and do not run commands."),
+        "ask_approval": tr("ASK FIRST — file edits and commands wait for the user."),
+        "auto_edit": tr("AUTO EDIT — file edits run immediately, terminal commands still ask."),
+        "full_auto": tr("FULL AUTO — every tool is allowed without asking."),
     }.get(permission_mode, permission_mode)
 
     effective_dirs = [d for d in (work_dirs or []) if Path(d).is_dir()] or [project_path]
@@ -624,13 +623,11 @@ async def run_qwen_agent(
 
     full_sys_prompt = (
         f"{system_prompt}\n\n"
-        f"Основная рабочая папка: {effective_dirs[0]}\n"
-        f"Разрешённые рабочие папки (работай именно в них):\n{dirs_formatted}\n"
-        f"Режим разрешений: {mode_label}\n"
+        + tr("Primary working folder: {path}", path=effective_dirs[0]) + "\n"
+        + tr("Allowed working folders (stay inside them):") + "\n" + dirs_formatted + "\n"
+        + tr("Permission mode: {mode}", mode=mode_label) + "\n"
         + (f"\n{skills_block}\n\n" if skills_block else "")
-        + "ВАЖНО: Для обхода папок, чтения файлов и поиска по коду ВСЕГДА используй быстрые встроенные инструменты "
-        "`list_files`, `read_file` и `search_code` (они поддерживают как относительные, так и абсолютные пути и НЕ требуют "
-        "подтверждения PowerShell!). Используй `run_powershell` только когда действительно нужно запустить тесты, сборку или git."
+        + tr("Use list_files, read_file, and search_code for folders, file reads, and code search. They accept relative and absolute paths and do not need a PowerShell approval. Use run_powershell only to run tests, a build, or git.")
     )
 
     api_messages: list[dict[str, Any]] = [{"role": "system", "content": full_sys_prompt}]
@@ -648,14 +645,14 @@ async def run_qwen_agent(
     async with httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)) as client:
         for step in range(1, max_steps + 1):
             _compact_context_messages(api_messages, max_chars_budget)
-            await on_event("status", {"detail": f"Qwen ({chosen_model}) · шаг {step}/{max_steps}..."})
+            await on_event("status", {"detail": tr("Qwen ({model}) · step {step}/{total}...", model=chosen_model, step=step, total=max_steps)})
             payload: dict[str, Any] = {
                 "model": chosen_model,
                 "messages": api_messages,
                 "stream": True,
             }
             if use_native_tools:
-                payload["tools"] = QWEN_TOOLS
+                payload["tools"] = translate_descriptions(QWEN_TOOLS)
                 payload["tool_choice"] = "auto"
 
             content_buf: list[str] = []
@@ -669,7 +666,7 @@ async def run_qwen_agent(
                         if _is_context_overflow_error(resp.status_code, err_body):
                             await on_event(
                                 "status",
-                                {"detail": "Достигнут предел контекста 32K — сжатие буфера и формирование отчёта..."},
+                                {"detail": tr("Context limit reached — shrinking the buffer and writing the report...")},
                             )
                             synth_text = await _run_final_synthesis(
                                 client=client,
@@ -688,12 +685,12 @@ async def run_qwen_agent(
                         if step == 1 and use_native_tools and ("tool" in err_body.lower() or "function" in err_body.lower()):
                             use_native_tools = False
                             api_messages[0]["content"] += (
-                                "\nДля вызова инструмента используй формат:\n"
-                                '<tool_call>{"name": "list_files", "arguments": {"path": "."}}</tool_call>'
+                                tr("\nTo call a tool, use this format:\n")
+                                + '<tool_call>{"name": "list_files", "arguments": {"path": "."}}</tool_call>'
                             )
                             continue
 
-                        raise RuntimeError(f"Ошибка Qwen API (HTTP {resp.status_code}): {err_body[:500]}")
+                        raise RuntimeError(tr("Qwen API error (HTTP {status}): {body}", status=resp.status_code, body=err_body[:500]))
 
                     async for raw_line in resp.aiter_lines():
                         line = raw_line.strip()
@@ -733,7 +730,7 @@ async def run_qwen_agent(
                             if fn.get("arguments"):
                                 entry["arguments"] += fn["arguments"]
             except httpx.ConnectError as exc:
-                raise RuntimeError(f"Не удалось подключиться к серверу Qwen ({active_base_url}): {exc}") from exc
+                raise RuntimeError(tr("Could not connect to the Qwen server ({url}): {error}", url=active_base_url, error=exc)) from exc
 
             step_text = "".join(content_buf).strip()
             parsed_calls: list[dict[str, Any]] = []
@@ -829,6 +826,6 @@ async def run_qwen_agent(
             )
             if synth_text:
                 final_answer_parts.append(synth_text)
-            final_answer_parts.append(f"\n\n*(Итоговый отчёт сформирован после {max_steps} инструментальных шагов.)*")
+            final_answer_parts.append("\n\n*(step-limit) " + tr("A final report was written after {steps} tool steps.", steps=max_steps))
 
-    return ("\n\n".join(p for p in final_answer_parts if p).strip() or "Задача выполнена.", executed_tools_log)
+    return ("\n\n".join(p for p in final_answer_parts if p).strip() or tr("Task finished."), executed_tools_log)

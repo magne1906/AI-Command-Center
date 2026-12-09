@@ -1,12 +1,35 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <script>
+    (function () {
+      var ok = { en: 1, uk: 1, ru: 1, es: 1, pt: 1 };
+      function browserLang() {
+        var list = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"];
+        for (var i = 0; i < list.length; i++) {
+          var code = String(list[i] || "").toLowerCase().split("-")[0];
+          if (code === "ua") code = "uk";
+          if (ok[code]) return code;
+        }
+        return "en";
+      }
+      var stored = "";
+      try { stored = localStorage.getItem("aicc.lang") || ""; } catch (e) {}
+      if (stored === "ua") stored = "uk";
+      var chosen = ok[stored] ? stored : "";
+      var lang = chosen || browserLang();
+      document.documentElement.lang = lang;
+      document.documentElement.dataset.lang = lang;
+      document.documentElement.dataset.langChoice = chosen || "auto";
+      if (lang === "en") document.documentElement.classList.add("i18n-ready");
+    })();
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AI Command Center · Windows</title>
   <link rel="icon" href="/favicon.ico" />
   <link rel="manifest" href="/static/manifest.webmanifest" />
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=8" />
 </head>
 <body>
   <div class="mobile-sidebar-backdrop" id="mobileSidebarBackdrop" onclick="toggleMobileSidebar(false)"></div>
@@ -23,25 +46,25 @@
 
       <div>
         <div class="section-label">
-          <span>Проекты</span>
-          <button class="btn btn-sm btn-ghost" onclick="openProjectModal()" title="Добавить папку проекта">+ Добавить</button>
+          <span data-i18n="Projects">Projects</span>
+          <button class="btn btn-sm btn-ghost" onclick="openProjectModal()" title="Add a project folder" data-i18n-title="Add a project folder" data-i18n="+ Add">+ Add</button>
         </div>
         <div class="project-list" id="projectList"></div>
       </div>
 
       <div>
         <div class="section-label">
-          <span>Движки агентов</span>
-          <button class="btn btn-sm btn-ghost" onclick="refreshDiagnostics()" title="Обновить статус">↻</button>
+          <span data-i18n="Agent engines">Agent engines</span>
+          <button class="btn btn-sm btn-ghost" onclick="refreshDiagnostics()" title="Refresh status" data-i18n-title="Refresh status">↻</button>
         </div>
         <div class="engines-box" id="engineStatusList"></div>
       </div>
 
       <div class="sidebar-nav">
-        <button class="btn" onclick="openGitModal()">⎇ Git статус и Diff</button>
-        <button class="btn" onclick="openSkillsModal()">🧩 Скиллы (Skills)</button>
-        <button class="btn" onclick="openAgentsModal()">⚙ Роли и агенты</button>
-        <button class="btn" onclick="openSettingsModal()">⚡ Настройки, Wi-Fi и Интернет</button>
+        <button class="btn" onclick="openGitModal()" data-i18n="Git status and diff">⎇ Git status and diff</button>
+        <button class="btn" onclick="openSkillsModal()" data-i18n="Skills">🧩 Skills</button>
+        <button class="btn" onclick="openAgentsModal()" data-i18n="Roles and agents">⚙ Roles and agents</button>
+        <button class="btn" onclick="openSettingsModal()" data-i18n="Settings, Wi-Fi, and Internet">⚡ Settings, Wi-Fi, and Internet</button>
       </div>
     </aside>
 
@@ -51,22 +74,22 @@
         <div class="topbar-left">
           <button class="btn btn-sm mobile-menu-btn" onclick="toggleMobileSidebar()">☰</button>
           <div>
-            <h1 class="project-header-title" id="activeProjectName">Загрузка...</h1>
+            <h1 class="project-header-title" id="activeProjectName" data-i18n="Loading...">Loading...</h1>
             <div class="project-header-path" id="activeProjectPath"></div>
           </div>
         </div>
         <div class="topbar-actions">
-          <button class="btn btn-sm desktop-only-btn" onclick="openExternal('cursor_ide')" title="Открыть проект в Cursor IDE">Cursor IDE</button>
-          <button class="btn btn-sm desktop-only-btn" onclick="openExternal('agy_terminal')" title="Открыть интерактивный терминал Antigravity CLI">Терминал agy</button>
-          <button class="btn btn-sm desktop-only-btn" onclick="openExternal('powershell')" title="Открыть PowerShell в папке проекта">PowerShell</button>
-          <button class="btn btn-sm desktop-only-btn" onclick="openExternal('explorer')" title="Открыть папку в Проводнике Windows">Папка</button>
-          <button class="btn btn-primary" onclick="openNewTaskModal()">+ Новая задача</button>
+          <button class="btn btn-sm desktop-only-btn" onclick="openExternal('cursor_ide')" title="Open the project in Cursor IDE" data-i18n-title="Open the project in Cursor IDE">Cursor IDE</button>
+          <button class="btn btn-sm desktop-only-btn" onclick="openExternal('agy_terminal')" title="Open the Antigravity CLI terminal" data-i18n-title="Open the Antigravity CLI terminal" data-i18n="agy terminal">agy terminal</button>
+          <button class="btn btn-sm desktop-only-btn" onclick="openExternal('powershell')" title="Open PowerShell in the project folder" data-i18n-title="Open PowerShell in the project folder">PowerShell</button>
+          <button class="btn btn-sm desktop-only-btn" onclick="openExternal('explorer')" title="Open the folder in Explorer" data-i18n-title="Open the folder in Explorer" data-i18n="Folder">Folder</button>
+          <button class="btn btn-primary" onclick="openNewTaskModal()" data-i18n="+ New task">+ New task</button>
         </div>
       </header>
 
       <div class="filter-bar">
         <div class="filter-pills" id="engineFilters"></div>
-        <div style="font-size: 12px; color: var(--text-muted);" id="wsIndicator">● Онлайн</div>
+        <div style="font-size: 12px; color: var(--text-muted);" id="wsIndicator" data-i18n="Online">● Online</div>
       </div>
 
       <section class="board-container" id="boardContainer"></section>
@@ -79,31 +102,31 @@
       <div class="drawer-header">
         <div class="drawer-title-row">
           <input type="text" class="drawer-title-input" id="drawerTitle" onchange="saveTaskField('title', this.value)" />
-          <button class="btn btn-sm btn-ghost" onclick="closeTaskDrawer()">✕ Закрыть</button>
+          <button class="btn btn-sm btn-ghost" onclick="closeTaskDrawer()" data-i18n="Close">✕ Close</button>
         </div>
         <div class="drawer-controls">
           <select id="drawerStatus" onchange="saveTaskField('status', this.value)">
-            <option value="backlog">Бэклог</option>
-            <option value="todo">К выполнению</option>
-            <option value="in_progress">В работе</option>
-            <option value="waiting_approval">Ждёт подтверждения</option>
-            <option value="review">На проверке</option>
-            <option value="done">Готово</option>
+            <option value="backlog" data-i18n="Backlog">Backlog</option>
+            <option value="todo" data-i18n="To do">To do</option>
+            <option value="in_progress" data-i18n="In progress">In progress</option>
+            <option value="waiting_approval" data-i18n="Waiting for approval">Waiting for approval</option>
+            <option value="review" data-i18n="In review">In review</option>
+            <option value="done" data-i18n="Done">Done</option>
           </select>
           <select id="drawerAgent" onchange="saveTaskField('agent_id', this.value)"></select>
-          <select id="drawerPerm" onchange="saveTaskField('permission_mode', this.value)" title="Права агента">
-            <option value="read_only">🔒 Только чтение (Анализ/Аудит)</option>
-            <option value="ask_approval">🛡 Спрашивать подтверждение</option>
-            <option value="auto_edit">✎ Авто-правки файлов</option>
-            <option value="full_auto">⚡ Полный автопилот</option>
+          <select id="drawerPerm" onchange="saveTaskField('permission_mode', this.value)" title="Agent permissions" data-i18n-title="Agent permissions">
+            <option value="read_only" data-i18n="Read only (review)">🔒 Read only (review)</option>
+            <option value="ask_approval" data-i18n="Ask before changes">🛡 Ask before changes</option>
+            <option value="auto_edit" data-i18n="Auto-edit files">✎ Auto-edit files</option>
+            <option value="full_auto" data-i18n="Full auto">⚡ Full auto</option>
           </select>
         </div>
       </div>
 
       <div class="drawer-tabs">
-        <button class="tab-btn active" data-tab="chat" onclick="switchDrawerTab('chat')">Диалог и выполнение</button>
-        <button class="tab-btn" data-tab="details" onclick="switchDrawerTab('details')">Папки, скиллы и детали</button>
-        <button class="tab-btn" data-tab="handoff" onclick="switchDrawerTab('handoff')">ТЗ и передача (Handoff)</button>
+        <button class="tab-btn active" data-tab="chat" onclick="switchDrawerTab('chat')" data-i18n="Chat and run">Chat and run</button>
+        <button class="tab-btn" data-tab="details" onclick="switchDrawerTab('details')" data-i18n="Folders, skills, and details">Folders, skills, and details</button>
+        <button class="tab-btn" data-tab="handoff" onclick="switchDrawerTab('handoff')" data-i18n="Brief and handoff">Brief and handoff</button>
       </div>
 
       <!-- Tab: Chat -->
@@ -112,12 +135,12 @@
         <div class="chat-feed" id="chatFeed"></div>
         <div id="approvalContainer"></div>
         <div class="composer">
-          <textarea id="composerInput" rows="3" placeholder="Напишите инструкцию для назначенного агента (Ctrl+Enter — запустить)..."></textarea>
+          <textarea id="composerInput" rows="3" placeholder="Write an instruction for the assigned agent (Ctrl+Enter to run)..." data-i18n-placeholder="Write an instruction for the assigned agent (Ctrl+Enter to run)..."></textarea>
           <div class="row-inline" style="justify-content: space-between;">
-            <span style="font-size: 11.5px; color: var(--text-dim);" id="runStateLabel">Готов к запуску</span>
+            <span style="font-size: 11.5px; color: var(--text-dim);" id="runStateLabel" data-i18n="Ready to run">Ready to run</span>
             <div class="row-inline">
-              <button class="btn btn-danger" id="btnStopRun" style="display: none;" onclick="stopActiveRun()">■ Остановить</button>
-              <button class="btn btn-primary" id="btnSendRun" onclick="sendAndRunTask()">▶ Запустить агента</button>
+              <button class="btn btn-danger" id="btnStopRun" style="display: none;" onclick="stopActiveRun()" data-i18n="Stop">■ Stop</button>
+              <button class="btn btn-primary" id="btnSendRun" onclick="sendAndRunTask()" data-i18n="Run agent">▶ Run agent</button>
             </div>
           </div>
         </div>
@@ -126,67 +149,67 @@
       <!-- Tab: Details, Working Folders & Skills -->
       <div class="drawer-body" id="tabDetails" style="display: none; padding: 18px;">
         <div class="form-group">
-          <label>📁 Рабочие папки агента для этой задачи (по умолчанию — корень проекта)</label>
+          <label data-i18n="Working folders for this task (default: project root)">📁 Working folders for this task (default: project root)</label>
           <div class="row-inline">
-            <input type="text" id="drawerAddDirInput" style="flex: 1;" placeholder="Путь к папке (например D:\projects\site\frontend или подпапка src)" />
-            <button class="btn btn-sm" onclick="addDrawerWorkDir()">+ Добавить</button>
-            <button class="btn btn-sm" onclick="browseForInput('drawerAddDirInput', addDrawerWorkDir)">Обзор…</button>
+            <input type="text" id="drawerAddDirInput" style="flex: 1;" placeholder="Folder path (for example D:\\projects\\site\\frontend or a src subfolder)" data-i18n-placeholder="Folder path (for example D:\\projects\\site\\frontend or a src subfolder)" />
+            <button class="btn btn-sm" onclick="addDrawerWorkDir()" data-i18n="+ Add">+ Add</button>
+            <button class="btn btn-sm" onclick="browseForInput('drawerAddDirInput', addDrawerWorkDir)" data-i18n="Browse…">Browse…</button>
           </div>
           <div class="chips-wrap" id="drawerWorkDirsChips"></div>
         </div>
 
         <div class="form-group">
-          <label>🧩 Дополнительные скиллы задачи (объединяются со скиллами агента)</label>
+          <label data-i18n="Extra skills for this task (added to the agent skills)">🧩 Extra skills for this task (added to the agent skills)</label>
           <div class="chips-wrap" id="drawerSkillsChips"></div>
         </div>
 
         <div class="form-group">
-          <label>Подробное описание карточки</label>
-          <textarea id="drawerDescription" rows="5" onchange="saveTaskField('description', this.value)" placeholder="Контекст задачи, критерии готовности, ссылки на файлы..."></textarea>
+          <label data-i18n="Card description">Card description</label>
+          <textarea id="drawerDescription" rows="5" onchange="saveTaskField('description', this.value)" placeholder="Task context, done criteria, file links..." data-i18n-placeholder="Task context, done criteria, file links..."></textarea>
         </div>
         <div class="row-inline">
           <div class="form-group" style="width: 180px;">
-            <label>Приоритет</label>
+            <label data-i18n="Priority">Priority</label>
             <select id="drawerPriority" onchange="saveTaskField('priority', this.value)">
-              <option value="low">Низкий</option>
-              <option value="medium">Средний</option>
-              <option value="high">Высокий</option>
+              <option value="low" data-i18n="Low">Low</option>
+              <option value="medium" data-i18n="Medium">Medium</option>
+              <option value="high" data-i18n="High">High</option>
             </select>
           </div>
           <div class="form-group" style="flex: 1;">
-            <label>Внешняя сессия CLI (Conversation ID)</label>
-            <input type="text" id="drawerSessionId" readonly placeholder="Заполняется автоматически при диалоге с CLI" />
+            <label data-i18n="External CLI session (conversation id)">External CLI session (conversation id)</label>
+            <input type="text" id="drawerSessionId" readonly placeholder="Filled automatically during a CLI conversation" data-i18n-placeholder="Filled automatically during a CLI conversation" />
           </div>
         </div>
         <div style="margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center;">
-          <span style="color: var(--text-dim); font-size: 12px;">Удаление карточки не затрагивает файлы вашего проекта</span>
-          <button class="btn btn-danger" onclick="deleteCurrentTask()">Удалить карточку</button>
+          <span style="color: var(--text-dim); font-size: 12px;" data-i18n="Deleting a card does not touch files in your project">Deleting a card does not touch files in your project</span>
+          <button class="btn btn-danger" onclick="deleteCurrentTask()" data-i18n="Delete card">Delete card</button>
         </div>
       </div>
 
       <!-- Tab: Handoff (Specialist/Architect -> Developer) -->
       <div class="drawer-body" id="tabHandoff" style="display: none; padding: 18px;">
         <p style="margin-top: 0; color: var(--text-muted); font-size: 13px;">
-          Архитектор, SEO-специалист, маркетолог или веб-дизайнер может подготовить аудит / бриф / ТЗ, после чего вы одним нажатием передаёте внедрение любому разработчику (Cursor, Antigravity или Qwen).
+          <span data-i18n="An architect, SEO specialist, marketer, or web designer can prepare an audit or a brief. One click then hands the implementation to any developer (Cursor, Antigravity, or Qwen).">An architect, SEO specialist, marketer, or web designer can prepare an audit or a brief. One click then hands the implementation to any developer (Cursor, Antigravity, or Qwen).</span>
         </p>
         <div class="form-group">
-          <label>Техническое задание / Бриф на внедрение (Handoff Brief)</label>
-          <textarea id="handoffBrief" rows="10" placeholder="Опишите план реализации или запустите профильного специалиста, чтобы он заполнил бриф автоматически..." onchange="saveTaskField('handoff_brief', this.value)"></textarea>
+          <label data-i18n="Implementation brief">Implementation brief</label>
+          <textarea id="handoffBrief" rows="10" placeholder="Describe the plan, or run a specialist so they fill the brief..." data-i18n-placeholder="Describe the plan, or run a specialist so they fill the brief..." onchange="saveTaskField('handoff_brief', this.value)"></textarea>
         </div>
         <div class="form-group">
-          <label>Кому передать выполнение</label>
+          <label data-i18n="Who should implement it">Who should implement it</label>
           <select id="handoffTargetAgent"></select>
         </div>
         <div class="form-group">
-          <label>Режим разрешений для исполнителя</label>
+          <label data-i18n="Permission mode for the implementer">Permission mode for the implementer</label>
           <select id="handoffPermMode">
-            <option value="ask_approval">🛡 Спрашивать подтверждение</option>
-            <option value="auto_edit">✎ Авто-правки файлов</option>
-            <option value="full_auto">⚡ Полный автопилот</option>
+            <option value="ask_approval" data-i18n="Ask before changes">🛡 Ask before changes</option>
+            <option value="auto_edit" data-i18n="Auto-edit files">✎ Auto-edit files</option>
+            <option value="full_auto" data-i18n="Full auto">⚡ Full auto</option>
           </select>
         </div>
         <div class="row-inline" style="justify-content: flex-end;">
-          <button class="btn btn-primary" onclick="executeHandoff()">⚡ Передать бриф и запустить исполнителя</button>
+          <button class="btn btn-primary" onclick="executeHandoff()" data-i18n="Hand off the brief and start">⚡ Hand off the brief and start</button>
         </div>
       </div>
     </div>
@@ -196,65 +219,65 @@
   <div class="modal-backdrop" id="newTaskModal">
     <div class="modal modal-wide">
       <div class="modal-header">
-        <span>Новая задача</span>
+        <span data-i18n="New task">New task</span>
         <button class="btn btn-sm btn-ghost" onclick="closeModal('newTaskModal')">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-group">
-          <label>Название задачи *</label>
-          <input type="text" id="newTaskTitle" placeholder="Например: Провести SEO-аудит лендинга, обновить UI карточек или исправить баг..." />
+          <label data-i18n="Task title *">Task title *</label>
+          <input type="text" id="newTaskTitle" placeholder="For example: audit a landing page, update card UI, or fix a bug..." data-i18n-placeholder="For example: audit a landing page, update card UI, or fix a bug..." />
         </div>
         <div class="form-group">
-          <label>Описание / Контекст</label>
-          <textarea id="newTaskDesc" rows="3" placeholder="Укажите детали, целевые страницы, файлы или требования..."></textarea>
+          <label data-i18n="Description / context">Description / context</label>
+          <textarea id="newTaskDesc" rows="3" placeholder="Details, target pages, files, or requirements..." data-i18n-placeholder="Details, target pages, files, or requirements..."></textarea>
         </div>
         <div class="row-inline" style="flex-wrap: wrap;">
           <div class="form-group" style="flex: 1; min-width: 220px;">
-            <label>Назначить агента (роль)</label>
+            <label data-i18n="Assign an agent">Assign an agent</label>
             <select id="newTaskAgent" onchange="onNewTaskAgentChange()"></select>
           </div>
           <div class="form-group" style="width: 150px;">
-            <label>Приоритет</label>
+            <label data-i18n="Priority">Priority</label>
             <select id="newTaskPriority">
-              <option value="medium">Средний</option>
-              <option value="high">Высокий</option>
-              <option value="low">Низкий</option>
+              <option value="medium" data-i18n="Medium">Medium</option>
+              <option value="high" data-i18n="High">High</option>
+              <option value="low" data-i18n="Low">Low</option>
             </select>
           </div>
           <div class="form-group" style="width: 230px;">
-            <label>Режим разрешений</label>
+            <label data-i18n="Permission mode">Permission mode</label>
             <select id="newTaskPerm">
-              <option value="ask_approval">🛡 С подтверждением</option>
-              <option value="read_only">🔒 Только чтение / Аудит</option>
-              <option value="auto_edit">✎ Авто-правки файлов</option>
-              <option value="full_auto">⚡ Полный автопилот</option>
+              <option value="ask_approval" data-i18n="Ask before changes">🛡 Ask before changes</option>
+              <option value="read_only" data-i18n="Read only">🔒 Read only</option>
+              <option value="auto_edit" data-i18n="Auto-edit files">✎ Auto-edit files</option>
+              <option value="full_auto" data-i18n="Full auto">⚡ Full auto</option>
             </select>
           </div>
         </div>
 
         <div class="form-group">
-          <label>📁 Рабочие папки агента (если пусто — используется папка активного проекта)</label>
+          <label data-i18n="Working folders (empty means the active project folder)">📁 Working folders (empty means the active project folder)</label>
           <div class="row-inline">
-            <input type="text" id="newTaskDirInput" style="flex: 1;" placeholder="D:\projects\my-app\frontend или относительный путь" />
-            <button class="btn btn-sm" type="button" onclick="addNewTaskWorkDir()">+ Папка</button>
-            <button class="btn btn-sm" type="button" onclick="browseForInput('newTaskDirInput', addNewTaskWorkDir)">Обзор…</button>
+            <input type="text" id="newTaskDirInput" style="flex: 1;" placeholder="D:\\projects\\my-app\\frontend or a relative path" data-i18n-placeholder="D:\\projects\\my-app\\frontend or a relative path" />
+            <button class="btn btn-sm" type="button" onclick="addNewTaskWorkDir()" data-i18n="+ Folder">+ Folder</button>
+            <button class="btn btn-sm" type="button" onclick="browseForInput('newTaskDirInput', addNewTaskWorkDir)" data-i18n="Browse…">Browse…</button>
           </div>
           <div class="chips-wrap" id="newTaskDirsChips"></div>
         </div>
 
         <div class="form-group">
-          <label>🧩 Подключить скиллы к задаче</label>
+          <label data-i18n="Attach skills to the task">🧩 Attach skills to the task</label>
           <div class="chips-wrap" id="newTaskSkillsChips"></div>
         </div>
 
         <label class="row-inline" style="cursor: pointer; font-size: 13px; margin-top: 4px;">
           <input type="checkbox" id="newTaskAutoRun" checked />
-          <span>Сразу запустить назначенного агента после создания карточки</span>
+          <span data-i18n="Run the assigned agent right after creating the card">Run the assigned agent right after creating the card</span>
         </label>
       </div>
       <div class="modal-footer">
-        <button class="btn" onclick="closeModal('newTaskModal')">Отмена</button>
-        <button class="btn btn-primary" onclick="submitNewTask()">Создать задачу</button>
+        <button class="btn" onclick="closeModal('newTaskModal')" data-i18n="Cancel">Cancel</button>
+        <button class="btn btn-primary" onclick="submitNewTask()" data-i18n="Create task">Create task</button>
       </div>
     </div>
   </div>
@@ -263,29 +286,29 @@
   <div class="modal-backdrop" id="projectModal">
     <div class="modal">
       <div class="modal-header">
-        <span>Добавить проект</span>
+        <span data-i18n="Add project">Add project</span>
         <button class="btn btn-sm btn-ghost" onclick="closeModal('projectModal')">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-group">
-          <label>Название проекта *</label>
-          <input type="text" id="projName" placeholder="Например: Fairy Tales" />
+          <label data-i18n="Project name *">Project name *</label>
+          <input type="text" id="projName" placeholder="For example: Fairy Tales" data-i18n-placeholder="For example: Fairy Tales" />
         </div>
         <div class="form-group">
-          <label>Основная папка проекта на Windows *</label>
+          <label data-i18n="Main project folder on Windows *">Main project folder on Windows *</label>
           <div class="row-inline">
             <input type="text" id="projPath" style="flex: 1;" placeholder="D:\projects\my-app" />
-            <button class="btn" onclick="pickFolderNative()">Обзор…</button>
+            <button class="btn" onclick="pickFolderNative()" data-i18n="Browse…">Browse…</button>
           </div>
         </div>
         <div class="form-group">
-          <label>Описание (необязательно)</label>
-          <input type="text" id="projDesc" placeholder="Краткая заметка о проекте" />
+          <label data-i18n="Description (optional)">Description (optional)</label>
+          <input type="text" id="projDesc" placeholder="A short note about the project" data-i18n-placeholder="A short note about the project" />
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn" onclick="closeModal('projectModal')">Отмена</button>
-        <button class="btn btn-primary" onclick="submitNewProject()">Подключить проект</button>
+        <button class="btn" onclick="closeModal('projectModal')" data-i18n="Cancel">Cancel</button>
+        <button class="btn btn-primary" onclick="submitNewProject()" data-i18n="Connect project">Connect project</button>
       </div>
     </div>
   </div>
@@ -294,13 +317,13 @@
   <div class="modal-backdrop" id="gitModal">
     <div class="modal modal-wide">
       <div class="modal-header">
-        <span id="gitModalTitle">Git статус и Diff проекта</span>
+        <span id="gitModalTitle" data-i18n="Git status and diff">Git status and diff</span>
         <button class="btn btn-sm btn-ghost" onclick="closeModal('gitModal')">✕</button>
       </div>
-      <div class="modal-body" id="gitModalBody">Загрузка...</div>
+      <div class="modal-body" id="gitModalBody" data-i18n="Loading...">Loading...</div>
       <div class="modal-footer">
-        <button class="btn" onclick="openGitModal()">↻ Обновить</button>
-        <button class="btn btn-primary" onclick="closeModal('gitModal')">Закрыть</button>
+        <button class="btn" onclick="openGitModal()" data-i18n="Refresh">↻ Refresh</button>
+        <button class="btn btn-primary" onclick="closeModal('gitModal')" data-i18n="Close">Close</button>
       </div>
     </div>
   </div>
@@ -309,20 +332,20 @@
   <div class="modal-backdrop" id="skillsModal">
     <div class="modal modal-wide">
       <div class="modal-header">
-        <span>🧩 Библиотека скиллов (Skills)</span>
+        <span data-i18n="Skill library">🧩 Skill library</span>
         <button class="btn btn-sm btn-ghost" onclick="closeModal('skillsModal')">✕</button>
       </div>
       <div class="modal-body">
         <div style="background: rgba(99, 102, 241, 0.1); border: 1px solid var(--accent); border-radius: 8px; padding: 12px; margin-bottom: 14px;">
-          <div style="font-weight: 700; margin-bottom: 6px;">🔗 Импорт скиллов по ссылке с GitHub (или из локальной папки)</div>
+          <div style="font-weight: 700; margin-bottom: 6px;" data-i18n="Import skills from a GitHub link or a local folder">🔗 Import skills from a GitHub link or a local folder</div>
           <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
-            Вставьте ссылку на репозиторий GitHub, папку со скиллами (<code>/tree/...</code>), конкретный файл <code>SKILL.md</code> (<code>/blob/...</code> или <code>raw</code>) либо локальный путь на диске:
+            <span data-i18n="Paste a GitHub repository link, a skill folder (/tree/...), a SKILL.md file (/blob/ or raw), or a local path:">Paste a GitHub repository link, a skill folder (/tree/...), a SKILL.md file (/blob/ or raw), or a local path:</span>
           </div>
           <div class="row-inline" style="flex-wrap: wrap;">
             <input type="text" id="skillImportPathInput" style="flex: 1; min-width: 240px;" placeholder="https://github.com/anthropics/skills/tree/main/skills/frontend-design" />
-            <button class="btn btn-primary" id="btnImportSkillUrl" onclick="importSkillByPath()">⬇ Импортировать</button>
+            <button class="btn btn-primary" id="btnImportSkillUrl" onclick="importSkillByPath()" data-i18n="Import">⬇ Import</button>
             <label class="btn" style="cursor:pointer;">
-              📄 Файл .md
+              <span data-i18n=".md file">📄 .md file</span>
               <input type="file" id="skillFileInput" accept=".md,.txt" style="display:none;" onchange="importSkillFromFile(event)" />
             </label>
           </div>
@@ -331,46 +354,46 @@
         <div id="skillsListContainer" style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px;"></div>
 
         <div style="background: var(--bg-surface); padding: 14px; border-radius: 8px; border: 1px solid var(--border);">
-          <div style="font-weight: 700; margin-bottom: 10px;" id="skillFormTitle">+ Добавить или редактировать скилл</div>
+          <div style="font-weight: 700; margin-bottom: 10px;" id="skillFormTitle" data-i18n="+ Add or edit a skill">+ Add or edit a skill</div>
           <input type="hidden" id="editSkillId" value="" />
           <div class="row-inline" style="flex-wrap: wrap;">
             <div class="form-group" style="flex: 1; min-width: 220px;">
-              <label>Название скилла *</label>
-              <input type="text" id="skillNameInput" placeholder="Например: Контент-маркетинг и Tone of Voice" />
+              <label data-i18n="Skill name *">Skill name *</label>
+              <input type="text" id="skillNameInput" placeholder="For example: Content marketing and tone of voice" data-i18n-placeholder="For example: Content marketing and tone of voice" />
             </div>
             <div class="form-group" style="width: 180px;">
-              <label>Категория</label>
-              <input type="text" id="skillCategoryInput" list="skillCategoriesList" placeholder="SEO / Маркетинг / Дизайн" value="Общее" />
+              <label data-i18n="Category">Category</label>
+              <input type="text" id="skillCategoryInput" list="skillCategoriesList" placeholder="SEO / Marketing / Design" data-i18n-placeholder="SEO / Marketing / Design" value="General" data-i18n="General" />
               <datalist id="skillCategoriesList">
                 <option value="SEO"></option>
-                <option value="Маркетинг"></option>
-                <option value="Дизайн"></option>
-                <option value="Графика"></option>
-                <option value="Видео"></option>
-                <option value="Аудио"></option>
-                <option value="Редактура"></option>
-                <option value="Разработка"></option>
-                <option value="Тестирование"></option>
-                <option value="Общее"></option>
+                <option value="Marketing" data-i18n="Marketing"></option>
+                <option value="Design" data-i18n="Design"></option>
+                <option value="Graphics" data-i18n="Graphics"></option>
+                <option value="Video" data-i18n="Video"></option>
+                <option value="Audio" data-i18n="Audio"></option>
+                <option value="Editing" data-i18n="Editing"></option>
+                <option value="Development" data-i18n="Development"></option>
+                <option value="Testing" data-i18n="Testing"></option>
+                <option value="General" data-i18n="General"></option>
               </datalist>
             </div>
           </div>
           <div class="form-group">
-            <label>Краткое описание</label>
-            <input type="text" id="skillDescInput" placeholder="Когда и зачем применяется этот скилл..." />
+            <label data-i18n="Short description">Short description</label>
+            <input type="text" id="skillDescInput" placeholder="When and why this skill is used..." data-i18n-placeholder="When and why this skill is used..." />
           </div>
           <div class="form-group">
-            <label>Инструкции скилла (Markdown) *</label>
-            <textarea id="skillInstructionsInput" rows="6" placeholder="Пошаговые правила, чеклист, примеры структуры..."></textarea>
+            <label data-i18n="Skill instructions (Markdown) *">Skill instructions (Markdown) *</label>
+            <textarea id="skillInstructionsInput" rows="6" placeholder="Step-by-step rules, a checklist, structure examples..." data-i18n-placeholder="Step-by-step rules, a checklist, structure examples..."></textarea>
           </div>
           <div class="row-inline" style="justify-content: flex-end; flex-wrap: wrap;">
-            <button class="btn btn-sm" id="btnCancelSkillEdit" style="display:none;" onclick="resetSkillForm()">Сбросить</button>
-            <button class="btn btn-primary" onclick="saveSkillForm()">Сохранить скилл</button>
+            <button class="btn btn-sm" id="btnCancelSkillEdit" style="display:none;" onclick="resetSkillForm()" data-i18n="Reset">Reset</button>
+            <button class="btn btn-primary" onclick="saveSkillForm()" data-i18n="Save skill">Save skill</button>
           </div>
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-primary" onclick="closeModal('skillsModal')">Готово</button>
+        <button class="btn btn-primary" onclick="closeModal('skillsModal')" data-i18n="Done">Done</button>
       </div>
     </div>
   </div>
@@ -379,83 +402,83 @@
   <div class="modal-backdrop" id="agentsModal">
     <div class="modal modal-wide">
       <div class="modal-header">
-        <span>⚙ Агенты, специалисты и системные роли</span>
+        <span data-i18n="Agents, specialists, and roles">⚙ Agents, specialists, and roles</span>
         <button class="btn btn-sm btn-ghost" onclick="closeModal('agentsModal')">✕</button>
       </div>
       <div class="modal-body">
         <div id="agentsListContainer" style="display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px;"></div>
 
         <div style="background: var(--bg-surface); padding: 14px; border-radius: 8px; border: 1px solid var(--border);" id="agentEditorBox">
-          <div style="font-weight: 700; margin-bottom: 10px;" id="agentFormTitle">+ Создать или изменить агента</div>
+          <div style="font-weight: 700; margin-bottom: 10px;" id="agentFormTitle" data-i18n="+ Create or edit an agent">+ Create or edit an agent</div>
           <input type="hidden" id="editAgentId" value="" />
           <div class="row-inline" style="flex-wrap: wrap;">
             <div class="form-group" style="flex: 1; min-width: 210px;">
-              <label>Имя агента *</label>
-              <input type="text" id="newAgentName" placeholder="Например: Контент-маркетолог или UI-дизайнер" />
+              <label data-i18n="Agent name *">Agent name *</label>
+              <input type="text" id="newAgentName" placeholder="For example: content marketer or UI designer" data-i18n-placeholder="For example: content marketer or UI designer" />
             </div>
             <div class="form-group" style="width: 175px;">
-              <label>Движок</label>
+              <label data-i18n="Engine">Engine</label>
               <select id="newAgentEngine"></select>
             </div>
             <div class="form-group" style="width: 195px;">
-              <label>Специализация / Роль</label>
+              <label data-i18n="Role">Role</label>
               <select id="newAgentRole">
-                <option value="developer">Разработчик</option>
-                <option value="architect">Архитектор</option>
-                <option value="reviewer">Код-ревьюер</option>
-                <option value="seo">SEO-специалист</option>
-                <option value="marketer">Маркетолог</option>
-                <option value="web_designer">Веб-дизайнер (UI/UX)</option>
-                <option value="qa">QA / Тестировщик</option>
-                <option value="copywriter">Копирайтер</option>
+                <option value="developer" data-i18n="Developer">Developer</option>
+                <option value="architect" data-i18n="Architect">Architect</option>
+                <option value="reviewer" data-i18n="Code reviewer">Code reviewer</option>
+                <option value="seo" data-i18n="SEO specialist">SEO specialist</option>
+                <option value="marketer" data-i18n="Marketer">Marketer</option>
+                <option value="web_designer" data-i18n="Web designer (UI/UX)">Web designer (UI/UX)</option>
+                <option value="qa" data-i18n="QA / tester">QA / tester</option>
+                <option value="copywriter" data-i18n="Copywriter">Copywriter</option>
               </select>
             </div>
           </div>
 
           <div class="row-inline" style="flex-wrap: wrap;">
             <div class="form-group" style="flex: 1; min-width: 200px;">
-              <label>Модель (пусто = модель по умолчанию)</label>
-              <input type="text" id="newAgentModel" placeholder="Например: qwen4-35b-a3b или flash" />
+              <label data-i18n="Model (empty = default model)">Model (empty = default model)</label>
+              <input type="text" id="newAgentModel" placeholder="For example: qwen4-35b-a3b or flash" data-i18n-placeholder="For example: qwen4-35b-a3b or flash" />
             </div>
             <div class="form-group" style="width: 230px;">
-              <label>Права по умолчанию</label>
+              <label data-i18n="Default permissions">Default permissions</label>
               <select id="newAgentPerm">
-                <option value="ask_approval">🛡 Спрашивать подтверждение</option>
-                <option value="read_only">🔒 Только чтение / Аудит</option>
-                <option value="auto_edit">✎ Авто-правки файлов</option>
-                <option value="full_auto">⚡ Полный автопилот</option>
+                <option value="ask_approval" data-i18n="Ask before changes">🛡 Ask before changes</option>
+                <option value="read_only" data-i18n="Read only">🔒 Read only</option>
+                <option value="auto_edit" data-i18n="Auto-edit files">✎ Auto-edit files</option>
+                <option value="full_auto" data-i18n="Full auto">⚡ Full auto</option>
               </select>
             </div>
           </div>
 
           <div class="form-group">
-            <label>Системный промпт роли *</label>
-            <textarea id="newAgentPrompt" rows="4" placeholder="Опишите экспертизу, задачи и формат работы этого специалиста..."></textarea>
+            <label data-i18n="Role system prompt *">Role system prompt *</label>
+            <textarea id="newAgentPrompt" rows="4" placeholder="Describe this specialist's expertise, tasks, and how they should work..." data-i18n-placeholder="Describe this specialist's expertise, tasks, and how they should work..."></textarea>
           </div>
 
           <div class="form-group">
-            <label>🧩 Скиллы агента по умолчанию</label>
+            <label data-i18n="Default skills for this agent">🧩 Default skills for this agent</label>
             <div class="chips-wrap" id="agentFormSkillsChips"></div>
           </div>
 
           <div class="form-group">
-            <label>📁 Рабочие папки агента по умолчанию (необязательно)</label>
+            <label data-i18n="Default working folders (optional)">📁 Default working folders (optional)</label>
             <div class="row-inline">
-              <input type="text" id="agentFormDirInput" style="flex: 1;" placeholder="Папка, если агент закреплён за конкретной директорией" />
-              <button class="btn btn-sm" type="button" onclick="addAgentFormWorkDir()">+ Папка</button>
-              <button class="btn btn-sm" type="button" onclick="browseForInput('agentFormDirInput', addAgentFormWorkDir)">Обзор…</button>
+              <input type="text" id="agentFormDirInput" style="flex: 1;" placeholder="Folder, if this agent is tied to one directory" data-i18n-placeholder="Folder, if this agent is tied to one directory" />
+              <button class="btn btn-sm" type="button" onclick="addAgentFormWorkDir()" data-i18n="+ Folder">+ Folder</button>
+              <button class="btn btn-sm" type="button" onclick="browseForInput('agentFormDirInput', addAgentFormWorkDir)" data-i18n="Browse…">Browse…</button>
             </div>
             <div class="chips-wrap" id="agentFormDirsChips"></div>
           </div>
 
           <div class="row-inline" style="justify-content: flex-end;">
-            <button class="btn btn-sm" id="btnCancelAgentEdit" style="display:none;" onclick="resetAgentForm()">Отмена редактирования</button>
-            <button class="btn btn-primary" onclick="saveAgentForm()">Сохранить агента</button>
+            <button class="btn btn-sm" id="btnCancelAgentEdit" style="display:none;" onclick="resetAgentForm()" data-i18n="Cancel editing">Cancel editing</button>
+            <button class="btn btn-primary" onclick="saveAgentForm()" data-i18n="Save agent">Save agent</button>
           </div>
         </div>
       </div>
       <div class="modal-footer">
-        <button class="btn btn-primary" onclick="closeModal('agentsModal')">Готово</button>
+        <button class="btn btn-primary" onclick="closeModal('agentsModal')" data-i18n="Done">Done</button>
       </div>
     </div>
   </div>
@@ -464,89 +487,101 @@
   <div class="modal-backdrop" id="settingsModal">
     <div class="modal modal-wide">
       <div class="modal-header">
-        <span>⚡ Настройки, QR-код Wi-Fi и доступ через Интернет</span>
+        <span data-i18n="Settings, Wi-Fi QR, and Internet access">⚡ Settings, Wi-Fi QR, and Internet access</span>
         <button class="btn btn-sm btn-ghost" onclick="closeModal('settingsModal')">✕</button>
       </div>
       <div class="modal-body">
+        <div class="form-group">
+          <label for="setUiLanguage" data-i18n="Interface language">Interface language</label>
+          <select id="setUiLanguage" onchange="applyInterfaceLanguage(this.value)">
+            <option value="auto" data-i18n="Same as the browser">Same as the browser</option>
+            <option value="en" data-i18n="English">English</option>
+            <option value="uk" data-i18n="Ukrainian">Ukrainian</option>
+            <option value="ru" data-i18n="Russian">Russian</option>
+            <option value="es" data-i18n="Spanish">Spanish</option>
+            <option value="pt" data-i18n="Portuguese">Portuguese</option>
+          </select>
+          <div style="font-size: 12px; color: var(--text-muted); margin-top: 6px;" data-i18n="Saved in this browser. Same as the browser follows the browser language.">Saved in this browser. Same as the browser follows the browser language.</div>
+        </div>
         <div class="remote-grid">
           <!-- Wi-Fi / Tailscale LAN Card -->
           <div class="remote-card">
-            <div style="font-weight: 700; font-size: 14px;">📱 Доступ по Wi-Fi (или Tailscale VPN)</div>
+            <div style="font-weight: 700; font-size: 14px;" data-i18n="Wi-Fi access (or Tailscale VPN)">📱 Wi-Fi access (or Tailscale VPN)</div>
             <div style="font-size: 12px; color: var(--text-muted);">
-              Наведите камеру телефона на QR-код, чтобы сразу открыть доску без ручного ввода адреса:
+              <span data-i18n="Point the phone camera at the QR code to open the board without typing the address:">Point the phone camera at the QR code to open the board without typing the address:</span>
             </div>
             <select id="lanEntrySelect" onchange="renderSelectedLanQr()"></select>
             <div class="qr-frame" id="lanQrBox"></div>
             <div class="row-inline" style="justify-content: space-between;">
               <a id="lanActiveLink" href="#" target="_blank" style="font-family: Consolas, monospace; font-size: 12.5px; color: #93c5fd; word-break: break-all;"></a>
-              <button class="btn btn-sm" type="button" onclick="copyTextValue(document.getElementById('lanActiveLink').href)">Копировать</button>
+              <button class="btn btn-sm" type="button" onclick="copyTextValue(document.getElementById('lanActiveLink').href)" data-i18n="Copy">Copy</button>
             </div>
           </div>
 
           <!-- Internet Tunnel (4G/5G LTE) Card -->
           <div class="remote-card" style="border-color: rgba(99, 102, 241, 0.55);">
             <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-              <span style="font-weight: 700; font-size: 14px;">🌍 Через Интернет (4G / LTE Туннель)</span>
-              <span class="role-badge" id="tunnelStatusBadge">Выключен</span>
+              <span style="font-weight: 700; font-size: 14px;" data-i18n="Over the Internet (4G / LTE tunnel)">🌍 Over the Internet (4G / LTE tunnel)</span>
+              <span class="role-badge" id="tunnelStatusBadge" data-i18n="Off">Off</span>
             </div>
             <div style="font-size: 12px; color: var(--text-muted);">
-              Запускает защищённый HTTPS-туннель к доске (и локальной Qwen!) из любой точки мира. В QR-код уже вшит секретный ключ — посторонние войти не смогут.
+              <span data-i18n="Starts a protected HTTPS tunnel to this board (and to local Qwen) from anywhere. The QR code already includes the secret key, so strangers cannot get in.">Starts a protected HTTPS tunnel to this board (and to local Qwen) from anywhere. The QR code already includes the secret key, so strangers cannot get in.</span>
             </div>
             <div class="row-inline">
               <select id="tunnelProviderSelect" style="flex: 1;">
-                <option value="cloudflared">Cloudflare Quick Tunnel (бесплатно, HTTPS)</option>
+                <option value="cloudflared" data-i18n="Cloudflare Quick Tunnel (free HTTPS)">Cloudflare Quick Tunnel (free HTTPS)</option>
                 <option value="ngrok">ngrok HTTPS</option>
               </select>
-              <button class="btn btn-primary" id="btnToggleTunnel" type="button" onclick="toggleInternetTunnel()">🌐 Включить</button>
+              <button class="btn btn-primary" id="btnToggleTunnel" type="button" onclick="toggleInternetTunnel()" data-i18n="Turn on">🌐 Turn on</button>
             </div>
             <div id="tunnelActiveZone" style="display:none; flex-direction:column; gap:8px; align-items:stretch;">
               <div class="qr-frame" id="tunnelQrBox"></div>
               <div class="row-inline" style="justify-content: space-between;">
                 <a id="tunnelActiveLink" href="#" target="_blank" style="font-family: Consolas, monospace; font-size: 12px; color: #6ee7b7; word-break: break-all;"></a>
-                <button class="btn btn-sm" type="button" onclick="copyTextValue(document.getElementById('tunnelActiveLink').href)">Копировать</button>
+                <button class="btn btn-sm" type="button" onclick="copyTextValue(document.getElementById('tunnelActiveLink').href)" data-i18n="Copy">Copy</button>
               </div>
             </div>
             <div class="row-inline" style="justify-content: space-between; margin-top: auto; padding-top: 6px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--text-muted);">
-              <span>Ключ защиты: <code id="remoteTokenPreview">...</code></span>
-              <button class="btn btn-sm btn-ghost" type="button" onclick="rotateAccessToken()" title="Старые ссылки и QR перестанут работать">↻ Сменить ключ</button>
+              <span><span data-i18n="Access key:">Access key:</span> <code id="remoteTokenPreview">...</code></span>
+              <button class="btn btn-sm btn-ghost" type="button" onclick="rotateAccessToken()" title="Old links and QR codes will stop working" data-i18n-title="Old links and QR codes will stop working" data-i18n="Rotate key">↻ Rotate key</button>
             </div>
           </div>
         </div>
 
         <div class="form-group">
-          <label>URL локального сервера Qwen (PolyStrata :8080 / LM Studio :1234)</label>
+          <label data-i18n="Local Qwen server URL (PolyStrata :8080 / LM Studio :1234)">Local Qwen server URL (PolyStrata :8080 / LM Studio :1234)</label>
           <input type="text" id="setLmUrl" placeholder="http://127.0.0.1:8080/v1" />
         </div>
         <div class="form-group">
-          <label>Модель Qwen по умолчанию</label>
+          <label data-i18n="Default Qwen model">Default Qwen model</label>
           <div class="row-inline">
-            <input type="text" id="setQwenModel" style="flex: 1;" placeholder="Автовыбор загруженной модели Qwen" />
+            <input type="text" id="setQwenModel" style="flex: 1;" placeholder="Auto-pick the loaded Qwen model" data-i18n-placeholder="Auto-pick the loaded Qwen model" />
             <select id="detectedQwenModels" style="max-width: 220px;" onchange="if(this.value) document.getElementById('setQwenModel').value = this.value">
-              <option value="">Выбрать с сервера...</option>
+              <option value="" data-i18n="Pick from the server...">Pick from the server...</option>
             </select>
           </div>
         </div>
         <div class="form-group">
-          <label>Путь к Antigravity CLI (`agy`)</label>
-          <input type="text" id="setAgyBin" placeholder="Автоопределение (agy.exe)" />
+          <label data-i18n="Path to the Antigravity CLI (agy)">Path to the Antigravity CLI (agy)</label>
+          <input type="text" id="setAgyBin" placeholder="Auto-detect (agy.exe)" data-i18n-placeholder="Auto-detect (agy.exe)" />
         </div>
         <div class="form-group">
-          <label>Путь к Cursor Agent CLI (`cursor-agent` / `cursor`)</label>
-          <input type="text" id="setCursorBin" placeholder="Автоопределение (cursor-agent.cmd)" />
+          <label data-i18n="Path to the Cursor Agent CLI (cursor-agent / cursor)">Path to the Cursor Agent CLI (cursor-agent / cursor)</label>
+          <input type="text" id="setCursorBin" placeholder="Auto-detect (cursor-agent.cmd)" data-i18n-placeholder="Auto-detect (cursor-agent.cmd)" />
         </div>
         <div class="form-group">
-          <label>Путь к Claude Code (`claude`)</label>
-          <input type="text" id="setClaudeBin" placeholder="Автоопределение (claude.exe)" />
+          <label data-i18n="Path to Claude Code (claude)">Path to Claude Code (claude)</label>
+          <input type="text" id="setClaudeBin" placeholder="Auto-detect (claude.exe)" data-i18n-placeholder="Auto-detect (claude.exe)" />
         </div>
         <div class="form-group">
-          <label>Путь к Codex CLI (`codex`)</label>
-          <input type="text" id="setCodexBin" placeholder="Автоопределение (codex.exe)" />
+          <label data-i18n="Path to the Codex CLI (codex)">Path to the Codex CLI (codex)</label>
+          <input type="text" id="setCodexBin" placeholder="Auto-detect (codex.exe)" data-i18n-placeholder="Auto-detect (codex.exe)" />
         </div>
-        <button class="btn" type="button" onclick="openSetupWizard(false)">Изменить набор моделей</button>
+        <button class="btn" type="button" onclick="openSetupWizard(false)" data-i18n="Change model set">Change model set</button>
       </div>
       <div class="modal-footer">
-        <button class="btn" onclick="closeModal('settingsModal')">Отмена</button>
-        <button class="btn btn-primary" onclick="saveSettings()">Сохранить и проверить</button>
+        <button class="btn" onclick="closeModal('settingsModal')" data-i18n="Cancel">Cancel</button>
+        <button class="btn btn-primary" onclick="saveSettings()" data-i18n="Save and check">Save and check</button>
       </div>
     </div>
   </div>
@@ -555,21 +590,21 @@
   <div class="modal-backdrop folder-picker-backdrop" id="folderPickerModal">
     <div class="modal">
       <div class="modal-header">
-        <span>📁 Выбор папки</span>
+        <span data-i18n="Choose a folder">📁 Choose a folder</span>
         <button class="btn btn-sm btn-ghost" onclick="closeModal('folderPickerModal')">✕</button>
       </div>
       <div class="modal-body">
         <div class="chips-wrap" id="fsDrivesBar" style="margin-bottom: 10px;"></div>
         <div class="row-inline" style="margin-bottom: 10px;">
-          <button class="btn btn-sm" id="fsBtnUp" onclick="navigateFsUp()" title="На уровень выше">↑ Вверх</button>
+          <button class="btn btn-sm" id="fsBtnUp" onclick="navigateFsUp()" title="Up one level" data-i18n-title="Up one level" data-i18n="Up">↑ Up</button>
           <input type="text" id="fsCurrentPath" style="flex: 1; font-family: Consolas, monospace;" onkeydown="if(event.key==='Enter') loadFsDirs(this.value)" />
-          <button class="btn btn-sm" onclick="loadFsDirs(document.getElementById('fsCurrentPath').value)">Перейти</button>
+          <button class="btn btn-sm" onclick="loadFsDirs(document.getElementById('fsCurrentPath').value)" data-i18n="Go">Go</button>
         </div>
-        <div class="fs-list" id="fsDirsList">Загрузка...</div>
+        <div class="fs-list" id="fsDirsList" data-i18n="Loading...">Loading...</div>
       </div>
       <div class="modal-footer">
-        <button class="btn" onclick="closeModal('folderPickerModal')">Отмена</button>
-        <button class="btn btn-primary" onclick="confirmFsCurrentFolder()">✓ Выбрать текущую папку</button>
+        <button class="btn" onclick="closeModal('folderPickerModal')" data-i18n="Cancel">Cancel</button>
+        <button class="btn btn-primary" onclick="confirmFsCurrentFolder()" data-i18n="Use this folder">✓ Use this folder</button>
       </div>
     </div>
   </div>
@@ -577,20 +612,21 @@
   <div class="modal-backdrop" id="setupModal">
     <div class="modal">
       <div class="modal-header">
-        <span>Какие модели использовать</span>
+        <span data-i18n="Which models to use">Which models to use</span>
       </div>
       <div class="modal-body">
-        <p class="setup-note">Отметьте движки для этой доски. Снятые скроются из фильтров и списка агентов, но их карточки и профили останутся. Набор можно поменять позже в настройках.</p>
+        <p class="setup-note" data-i18n="Choose the engines for this board. Unchecked ones disappear from filters and agent lists, but their cards and profiles stay. You can change the set later in Settings.">Choose the engines for this board. Unchecked ones disappear from filters and agent lists, but their cards and profiles stay. You can change the set later in Settings.</p>
         <div id="setupEngineList"></div>
         <div id="setupQwenModels"></div>
       </div>
       <div class="modal-footer">
-        <button class="btn" id="setupCancelBtn" type="button" onclick="closeModal('setupModal')">Отмена</button>
-        <button class="btn btn-primary" type="button" onclick="saveSetupChoice()">Продолжить</button>
+        <button class="btn" id="setupCancelBtn" type="button" onclick="closeModal('setupModal')" data-i18n="Cancel">Cancel</button>
+        <button class="btn btn-primary" type="button" onclick="saveSetupChoice()" data-i18n="Continue">Continue</button>
       </div>
     </div>
   </div>
 
-  <script src="/static/app.js?v=9"></script>
+  <script src="/static/i18n.js?v=1"></script>
+  <script src="/static/app.js?v=11"></script>
 </body>
 </html>

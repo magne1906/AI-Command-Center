@@ -1,3 +1,7 @@
+html:not(.i18n-ready) body {
+  visibility: hidden;
+}
+
 :root {
   --bg-app: #0b0f17;
   --bg-sidebar: #101622;

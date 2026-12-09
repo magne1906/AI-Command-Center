@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from .config import INSTALL_ENGINES, STATIC_DIR, AppSettings, get_lan_ips, read_install_choice
 from .database import Database, parse_skill_markdown
 from .git_tools import get_git_overview, launch_external_action
+from .i18n import current_lang, overlay_for_client, resolve_lang, tr
 from .qr_svg import generate_qr_svg
 from .runners.manager import RunManager
 from .skill_importer import fetch_skills_from_url
@@ -40,7 +41,7 @@ class ProjectUpdate(BaseModel):
 
 class SkillCreate(BaseModel):
     name: str
-    category: str = "Общее"
+    category: str = "General"
     description: str = ""
     instructions: str
 
@@ -56,7 +57,7 @@ class SkillImportRequest(BaseModel):
     markdown: str = ""
     file_path: str = ""
     url: str = ""
-    fallback_name: str = "Импортированный скилл"
+    fallback_name: str = "Imported skill"
 
 
 class SetupRequest(BaseModel):
@@ -131,7 +132,7 @@ class HandoffRequest(BaseModel):
     brief: str
     permission_mode: Optional[str] = None
     auto_start: bool = True
-    instruction: str = "Реализуй задачу строго по переданному техническому заданию архитектора."
+    instruction: str = "Implement the task exactly as the architect's brief describes."
 
 
 class ApprovalDecision(BaseModel):
@@ -167,12 +168,13 @@ def _is_internet_proxied(headers: Any) -> bool:
 
 
 def _render_remote_login_html() -> str:
-    return """<!DOCTYPE html>
-<html lang="ru">
+    lang = current_lang.get()
+    html = """<!DOCTYPE html>
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Вход · AI Command Center</title>
+  <title>__LOGIN_TITLE__</title>
   <style>
     body { margin:0; min-height:100dvh; display:flex; align-items:center; justify-content:center; background:#0b0f17; color:#e6edf7; font-family:"Segoe UI",sans-serif; padding:16px; }
     .card { background:#151d2c; border:1px solid #263248; border-radius:12px; padding:24px; width:min(380px,100%); box-shadow:0 16px 40px rgba(0,0,0,0.5); }
@@ -186,10 +188,10 @@ def _render_remote_login_html() -> str:
 <body>
   <div class="card">
     <h2>🔒 AI Command Center</h2>
-    <p>Удалённый доступ через Интернет защищён. Отсканируйте QR-код в настройках на ПК или введите ключ доступа:</p>
-    <input type="password" id="tok" placeholder="Ключ доступа..." autofocus onkeydown="if(event.key==='Enter')login()" />
-    <button onclick="login()">Войти</button>
-    <div class="err" id="err">Неверный ключ доступа</div>
+    <p>__LOGIN_BODY__</p>
+    <input type="password" id="tok" placeholder="__LOGIN_KEY__" autofocus onkeydown="if(event.key==='Enter')login()" />
+    <button onclick="login()">__LOGIN_BUTTON__</button>
+    <div class="err" id="err">__LOGIN_ERROR__</div>
   </div>
   <script>
     async function login() {
@@ -201,6 +203,14 @@ def _render_remote_login_html() -> str:
   </script>
 </body>
 </html>"""
+    html = (
+        html.replace("__LOGIN_TITLE__", tr("Sign in · AI Command Center"))
+        .replace("__LOGIN_BODY__", tr("Remote access is protected. Scan the QR code from Settings on the computer, or enter the access key:"))
+        .replace("__LOGIN_KEY__", tr("Access key..."))
+        .replace("__LOGIN_BUTTON__", tr("Sign in"))
+        .replace("__LOGIN_ERROR__", tr("Wrong access key"))
+    )
+    return html.replace('lang="en"', f'lang="{lang}"', 1)
 
 
 def create_app(db_path: Optional[Path] = None) -> FastAPI:
@@ -245,6 +255,12 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
 
     @app.middleware("http")
     async def security_and_cache_middleware(request: Request, call_next: Any) -> Any:
+        current_lang.set(
+            resolve_lang(
+                request.headers.get("accept-language", ""),
+                request.headers.get("x-aicc-lang", ""),
+            )
+        )
         path = request.url.path
         q_token = request.query_params.get("token", "").strip()
 
@@ -252,7 +268,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             if not is_request_authorized(request.headers, request.cookies, q_token):
                 if path == "/":
                     return HTMLResponse(_render_remote_login_html(), status_code=401)
-                return JSONResponse({"detail": "Требуется авторизация по ключу доступа"}, status_code=401)
+                return JSONResponse({"detail": tr("An access key is required")}, status_code=401)
 
         response = await call_next(request)
         if q_token and secrets.compare_digest(q_token, get_or_create_access_token()):
@@ -266,6 +282,19 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         if path == "/" or path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
+
+    @app.middleware("http")
+    async def language_middleware(request: Request, call_next: Any) -> Any:
+        token = current_lang.set(
+            resolve_lang(
+                request.headers.get("accept-language", ""),
+                request.headers.get("x-aicc-lang", ""),
+            )
+        )
+        try:
+            return await call_next(request)
+        finally:
+            current_lang.reset(token)
 
     STATIC_DIR.mkdir(parents=True, exist_ok=True)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -316,15 +345,24 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             },
         }
 
+    @app.get("/api/i18n")
+    async def i18n_pack(request: Request) -> dict[str, Any]:
+        lang = resolve_lang(
+            request.headers.get("accept-language", ""),
+            request.headers.get("x-aicc-lang", ""),
+        )
+        current_lang.set(lang)
+        return overlay_for_client(db.list_skills(), db.list_agents(), lang)
+
     def _assert_engine_allowed(engine: str) -> None:
         known = {item["id"] for item in INSTALL_ENGINES}
         if engine not in known:
-            raise HTTPException(status_code=400, detail="Неизвестный движок")
+            raise HTTPException(status_code=400, detail=tr("Unknown engine"))
         choice = read_install_choice(db.get_settings_dict())
         if choice["setup_complete"] and engine not in choice["enabled_engines"]:
             raise HTTPException(
                 status_code=400,
-                detail="Эта модель выключена. Включите её через «Изменить набор моделей».",
+                detail=tr("This model is turned off. Turn it on with “Change model set”."),
             )
 
     @app.post("/api/setup")
@@ -332,7 +370,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         known = [item["id"] for item in INSTALL_ENGINES]
         engines = [item for item in known if item in {e.strip() for e in body.engines}]
         if not engines:
-            raise HTTPException(status_code=400, detail="Выберите хотя бы одну модель")
+            raise HTTPException(status_code=400, detail=tr("Pick at least one model."))
         models: list[str] = []
         if "qwen" in engines:
             seen: set[str] = set()
@@ -365,7 +403,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     async def auth_login(body: TokenLoginRequest) -> Response:
         expected = get_or_create_access_token()
         if not body.token.strip() or not secrets.compare_digest(body.token.strip(), expected):
-            raise HTTPException(status_code=401, detail="Неверный ключ доступа")
+            raise HTTPException(status_code=401, detail=tr("Wrong access key"))
         resp = JSONResponse({"ok": True})
         resp.set_cookie(key="aicc_token", value=expected, max_age=30 * 24 * 3600, httponly=True, samesite="lax")
         return resp
@@ -373,7 +411,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     @app.get("/api/qr")
     async def render_qr(text: str) -> Response:
         if not text.strip():
-            raise HTTPException(status_code=400, detail="Пустой текст для QR-кода")
+            raise HTTPException(status_code=400, detail=tr("QR text is empty"))
         svg = generate_qr_svg(text.strip())
         return Response(content=svg, media_type="image/svg+xml")
 
@@ -388,7 +426,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
                 {
                     "ip": ip,
                     "url": url,
-                    "kind": "Tailscale / Mesh VPN (Интернет)" if is_vpn else "Локальная сеть Wi-Fi",
+                    "kind": tr("Tailscale / mesh VPN") if is_vpn else tr("Wi-Fi LAN"),
                     "qr_svg": generate_qr_svg(url),
                 }
             )
@@ -490,7 +528,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
                 except OSError:
                     continue
         except OSError as exc:
-            raise HTTPException(status_code=400, detail=f"Нет доступа к папке {target_resolved}: {exc}") from exc
+            raise HTTPException(status_code=400, detail=tr("Cannot access folder {path}: {error}", path=target_resolved, error=exc)) from exc
 
         return {
             "current": str(target_resolved),
@@ -508,7 +546,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     async def create_project(body: ProjectCreate) -> dict[str, Any]:
         p = Path(body.path.strip())
         if not p.exists():
-            raise HTTPException(status_code=400, detail=f"Указанная папка не существует: {body.path}")
+            raise HTTPException(status_code=400, detail=tr("Folder does not exist: {path}", path=body.path))
         proj = db.create_project(body.name, str(p.resolve()), body.description, body.color, body.extra_dirs)
         await manager.broadcast("project_created", {"project": proj})
         return proj
@@ -519,32 +557,32 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         if "path" in fields:
             p = Path(fields["path"].strip())
             if not p.exists():
-                raise HTTPException(status_code=400, detail=f"Папка не существует: {fields['path']}")
+                raise HTTPException(status_code=400, detail=tr("Folder does not exist: {path}", path=fields["path"]))
             fields["path"] = str(p.resolve())
         updated = db.update_project(project_id, fields)
         if not updated:
-            raise HTTPException(status_code=404, detail="Проект не найден")
+            raise HTTPException(status_code=404, detail=tr("Project not found"))
         return updated
 
     @app.delete("/api/projects/{project_id}")
     async def delete_project(project_id: str) -> dict[str, Any]:
         ok = db.delete_project(project_id)
         if not ok:
-            raise HTTPException(status_code=404, detail="Проект не найден")
+            raise HTTPException(status_code=404, detail=tr("Project not found"))
         return {"ok": True}
 
     @app.get("/api/projects/{project_id}/git")
     async def project_git(project_id: str) -> dict[str, Any]:
         proj = db.get_project(project_id)
         if not proj:
-            raise HTTPException(status_code=404, detail="Проект не найден")
+            raise HTTPException(status_code=404, detail=tr("Project not found"))
         return await asyncio.to_thread(get_git_overview, proj["path"])
 
     @app.post("/api/projects/{project_id}/open")
     async def project_open_external(project_id: str, body: ExternalOpenRequest) -> dict[str, Any]:
         proj = db.get_project(project_id)
         if not proj:
-            raise HTTPException(status_code=404, detail="Проект не найден")
+            raise HTTPException(status_code=404, detail=tr("Project not found"))
         manager.refresh_settings_from_db()
         res = await asyncio.to_thread(
             launch_external_action,
@@ -555,7 +593,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             body.prompt,
         )
         if not res.get("ok"):
-            raise HTTPException(status_code=400, detail=res.get("error", "Не удалось выполнить запуск"))
+            raise HTTPException(status_code=400, detail=res.get("error", tr("Could not start")))
         return res
 
     # --- Skills ---
@@ -566,7 +604,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     @app.post("/api/skills")
     async def create_skill(body: SkillCreate) -> dict[str, Any]:
         if not body.name.strip() or not body.instructions.strip():
-            raise HTTPException(status_code=400, detail="Укажите название и инструкции скилла")
+            raise HTTPException(status_code=400, detail=tr("Enter a skill name and instructions"))
         return db.create_skill(body.model_dump())
 
     @app.post("/api/skills/import")
@@ -579,18 +617,18 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             try:
                 parsed_list = await fetch_skills_from_url(target_url)
             except Exception as exc:
-                raise HTTPException(status_code=400, detail=f"Ошибка загрузки с GitHub/URL: {exc}") from exc
+                raise HTTPException(status_code=400, detail=tr("Could not download from GitHub/URL: {error}", error=exc)) from exc
             created = [db.create_skill(item) for item in parsed_list]
             return {**created[0], "imported": created, "count": len(created)}
 
         raw_md = body.markdown.strip()
-        fallback = body.fallback_name.strip() or "Импортированный скилл"
+        fallback = body.fallback_name.strip() or "Imported skill"
         if not raw_md and body.file_path.strip():
             fp = Path(body.file_path.strip())
             if fp.is_dir():
                 skill_files = list(fp.rglob("SKILL.md")) or list(fp.glob("*.md"))
                 if not skill_files:
-                    raise HTTPException(status_code=400, detail=f"В папке не найдено файлов SKILL.md: {fp}")
+                    raise HTTPException(status_code=400, detail=tr("No SKILL.md files in folder: {path}", path=fp))
                 created_local = []
                 for sf in skill_files[:30]:
                     fb = sf.parent.name if sf.name.upper() == "SKILL.MD" else sf.stem
@@ -598,15 +636,15 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
                     if txt.strip():
                         created_local.append(db.create_skill(parse_skill_markdown(txt, fallback_name=fb)))
                 if not created_local:
-                    raise HTTPException(status_code=400, detail="Файлы скиллов пусты")
+                    raise HTTPException(status_code=400, detail=tr("The skill files are empty"))
                 return {**created_local[0], "imported": created_local, "count": len(created_local)}
             if not fp.is_file():
-                raise HTTPException(status_code=400, detail=f"Файл скилла не найден: {fp}")
+                raise HTTPException(status_code=400, detail=tr("Skill file not found: {path}", path=fp))
             fallback = fp.parent.name if fp.name.upper() == "SKILL.MD" else fp.stem
             raw_md = fp.read_text(encoding="utf-8", errors="replace")
 
         if not raw_md:
-            raise HTTPException(status_code=400, detail="Передайте ссылку на GitHub, Markdown или путь к файлу SKILL.md")
+            raise HTTPException(status_code=400, detail=tr("Pass a GitHub link, Markdown, or a path to SKILL.md"))
         parsed = parse_skill_markdown(raw_md, fallback_name=fallback)
         single = db.create_skill(parsed)
         return {**single, "imported": [single], "count": 1}
@@ -615,13 +653,13 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     async def update_skill(skill_id: str, body: SkillUpdate) -> dict[str, Any]:
         updated = db.update_skill(skill_id, body.model_dump(exclude_none=True))
         if not updated:
-            raise HTTPException(status_code=404, detail="Скилл не найден")
+            raise HTTPException(status_code=404, detail=tr("Skill not found"))
         return updated
 
     @app.delete("/api/skills/{skill_id}")
     async def delete_skill(skill_id: str) -> dict[str, Any]:
         if not db.delete_skill(skill_id):
-            raise HTTPException(status_code=404, detail="Скилл не найден")
+            raise HTTPException(status_code=404, detail=tr("Skill not found"))
         return {"ok": True}
 
     # --- Agents ---
@@ -640,13 +678,13 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             _assert_engine_allowed(body.engine)
         updated = db.update_agent(agent_id, body.model_dump(exclude_none=True))
         if not updated:
-            raise HTTPException(status_code=404, detail="Агент не найден")
+            raise HTTPException(status_code=404, detail=tr("Agent not found"))
         return updated
 
     @app.delete("/api/agents/{agent_id}")
     async def delete_agent(agent_id: str) -> dict[str, Any]:
         if not db.delete_agent(agent_id):
-            raise HTTPException(status_code=404, detail="Агент не найден")
+            raise HTTPException(status_code=404, detail=tr("Agent not found"))
         return {"ok": True}
 
     # --- Tasks ---
@@ -657,7 +695,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     @app.post("/api/tasks")
     async def create_task(body: TaskCreate) -> dict[str, Any]:
         if not db.get_project(body.project_id):
-            raise HTTPException(status_code=404, detail="Проект не найден")
+            raise HTTPException(status_code=404, detail=tr("Project not found"))
         task = db.create_task(body.model_dump())
         await manager.broadcast("task_created", {"task": task})
 
@@ -666,7 +704,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             await manager.start_run(task["id"], prompt)
             task = db.get_task(task["id"]) or task
         elif body.initial_prompt.strip():
-            db.add_message(task["id"], "user", body.initial_prompt.strip(), sender_name="Вы")
+            db.add_message(task["id"], "user", body.initial_prompt.strip(), sender_name=tr("You"))
             task = db.get_task(task["id"]) or task
 
         return task
@@ -675,7 +713,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     async def get_task_detail(task_id: str) -> dict[str, Any]:
         task = db.get_task(task_id)
         if not task:
-            raise HTTPException(status_code=404, detail="Задача не найдена")
+            raise HTTPException(status_code=404, detail=tr("Task not found."))
         return {
             "task": task,
             "messages": db.list_messages(task_id),
@@ -687,7 +725,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     async def update_task(task_id: str, body: TaskUpdate) -> dict[str, Any]:
         updated = db.update_task(task_id, body.model_dump(exclude_none=True))
         if not updated:
-            raise HTTPException(status_code=404, detail="Задача не найдена")
+            raise HTTPException(status_code=404, detail=tr("Task not found."))
         await manager.broadcast("task_updated", {"task": updated})
         return updated
 
@@ -695,14 +733,14 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     async def delete_task(task_id: str) -> dict[str, Any]:
         await manager.stop_run(task_id)
         if not db.delete_task(task_id):
-            raise HTTPException(status_code=404, detail="Задача не найдена")
+            raise HTTPException(status_code=404, detail=tr("Task not found."))
         await manager.broadcast("task_deleted", {"task_id": task_id})
         return {"ok": True}
 
     @app.post("/api/tasks/{task_id}/run")
     async def run_task(task_id: str, body: RunRequest) -> dict[str, Any]:
         if not body.prompt.strip():
-            raise HTTPException(status_code=400, detail="Введите сообщение или инструкцию для агента")
+            raise HTTPException(status_code=400, detail=tr("Enter a message or an instruction for the agent"))
         try:
             return await manager.start_run(task_id, body.prompt.strip(), body.agent_id)
         except ValueError as exc:
@@ -717,12 +755,12 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     async def handoff_task(task_id: str, body: HandoffRequest) -> dict[str, Any]:
         task = db.get_task(task_id)
         if not task:
-            raise HTTPException(status_code=404, detail="Задача не найдена")
+            raise HTTPException(status_code=404, detail=tr("Task not found."))
         target_agent = db.get_agent(body.target_agent_id)
         if not target_agent:
-            raise HTTPException(status_code=404, detail="Целевой агент не найден")
+            raise HTTPException(status_code=404, detail=tr("Target agent not found"))
         if manager.is_task_running(task_id):
-            raise HTTPException(status_code=400, detail="Сначала дождитесь завершения или остановите текущий запуск")
+            raise HTTPException(status_code=400, detail=tr("Wait for the current run to finish, or stop it first"))
 
         new_perm = body.permission_mode or target_agent.get("permission_mode") or "ask_approval"
         updated = db.update_task(
@@ -737,9 +775,9 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         handoff_msg = db.add_message(
             task_id=task_id,
             sender_type="system",
-            sender_name="Передача задачи (Handoff)",
+            sender_name=tr("Handoff"),
             engine=target_agent["engine"],
-            content=f"ТЗ передано исполнителю **{target_agent['name']}** ({target_agent['engine'].upper()}).",
+            content=tr("Brief handed to **{name}** ({engine}).", name=target_agent["name"], engine=target_agent["engine"].upper()),
         )
         await manager.broadcast("message_added", {"task_id": task_id, "message": handoff_msg})
         await manager.broadcast("task_updated", {"task": updated})
@@ -752,7 +790,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     async def resolve_approval(approval_id: str, body: ApprovalDecision) -> dict[str, Any]:
         resolved = await manager.resolve_approval(approval_id, body.approved, body.note)
         if not resolved:
-            raise HTTPException(status_code=404, detail="Запрос на подтверждение не найден")
+            raise HTTPException(status_code=404, detail=tr("Approval request not found"))
         return resolved
 
     @app.websocket("/ws")

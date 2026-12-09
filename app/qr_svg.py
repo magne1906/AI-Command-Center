@@ -2,6 +2,7 @@
 Generates scannable vector QR codes 100% offline without leaking URLs or tokens to external APIs.
 """
 from __future__ import annotations
+from .i18n import tr
 
 # Version 1..10 parameters for Error Correction Level L:
 # (total_codewords, ec_codewords_per_block, num_blocks_group1, data_cw_group1, num_blocks_group2, data_cw_group2)
@@ -84,7 +85,7 @@ def _pick_version(payload_len: int) -> int:
         overhead_bytes = (4 + len_bits + 7) // 8
         if payload_len + overhead_bytes <= total_data_cw:
             return ver
-    raise ValueError("Текст слишком длинный для генерации компактного QR-кода (>270 байт).")
+    raise ValueError(tr("The text is too long for a compact QR code (>270 bytes)."))
 
 
 def _encode_codewords(payload: bytes, ver: int) -> list[int]:

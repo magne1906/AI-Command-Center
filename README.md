@@ -105,7 +105,7 @@ Included:
 | QA and regression check | Scenarios, edge cases, a passed / failed report |
 | Brief and hand-off | A brief that can be executed without guesswork |
 
-The editor skill has these styles built in: **Wire** (`Лента`), **Reportage** (`Репортаж`), **Explainer** (`Разбор`), **Column** (`Колонка`), **How-to** (`Инструкция`), **Post** (`Пост`). In a task, write `Стиль: Лента` (or another name in parentheses). If that line is missing, the agent picks the nearest style and starts the answer with `Стиль: <name>`. Styles are not mixed.
+The editor skill has these styles built in: **Wire**, **Reportage**, **Explainer**, **Column**, **How-to**, and **Post**. In a task, write `Style: Wire` (or another name from that list). If that line is missing, the agent picks the nearest style and starts the answer with `Style: <name>`. Styles are not mixed.
 
 ## Git and Windows folders
 

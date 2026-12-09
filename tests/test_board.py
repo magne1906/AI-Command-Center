@@ -64,13 +64,27 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
             }.issubset(skill_ids)
         )
         editorial = next(s for s in boot["skills"] if s["id"] == "skill-editorial")
-        self.assertIn("Анти-ИИ", editorial["instructions"])
-        for style_name in ("Лента", "Репортаж", "Разбор", "Колонка", "Инструкция", "Пост"):
+        self.assertIn("Anti-AI", editorial["instructions"])
+        for style_name in ("Wire", "Reportage", "Explainer", "Column", "How-to", "Post"):
             self.assertIn(style_name, editorial["instructions"])
-        self.assertIn("Стиль:", editorial["instructions"])
-        self.assertIn("Какие модели использовать", r_ui.text)
-        self.assertIn("Графика", r_ui.text)
-        self.assertIn("Редактура", r_ui.text)
+        self.assertIn("Style:", editorial["instructions"])
+        self.assertIn("Which models to use", r_ui.text)
+        self.assertIn("Graphics", r_ui.text)
+        self.assertIn("Editing", r_ui.text)
+        self.assertIn('id="setUiLanguage"', r_ui.text)
+        self.assertIn("Same as the browser", r_ui.text)
+        self.assertIn("aicc.lang", r_ui.text)
+
+        english = await self.client.get("/api/i18n")
+        self.assertEqual(english.status_code, 200)
+        self.assertEqual(english.json()["lang"], "en")
+        russian = await self.client.get("/api/i18n", headers={"X-AICC-Lang": "ru"})
+        self.assertEqual(russian.status_code, 200)
+        ru_pack = russian.json()
+        self.assertEqual(ru_pack["lang"], "ru")
+        self.assertNotEqual(ru_pack["messages"]["Interface language"], "Interface language")
+        self.assertNotEqual(ru_pack["messages"]["Cancel"], "Cancel")
+        self.assertIn("Style: Wire", ru_pack["skills"]["skill-editorial"]["instructions"])
         engines = {a["engine"] for a in boot["agents"]}
         self.assertTrue({"antigravity", "cursor", "qwen", "claude", "codex"}.issubset(engines))
         self.assertFalse(boot["settings"]["setup_complete"])
@@ -79,11 +93,11 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
         # Create & import skills
         r_sk = await self.client.post(
             "/api/skills/import",
-            json={"markdown": "---\nname: Тестовый SEO скилл\ndescription: Проверка тайтлов\n---\nПроверяй H1 и Title."},
+            json={"markdown": "---\nname: Test SEO skill\ndescription: Check titles\n---\nCheck H1 and title."},
         )
         self.assertEqual(r_sk.status_code, 200)
         imported_skill = r_sk.json()
-        self.assertEqual(imported_skill["name"], "Тестовый SEO скилл")
+        self.assertEqual(imported_skill["name"], "Test SEO skill")
 
         # Create project and subfolder for work_dirs test
         sub_dir = self.project_dir / "seo_pages"
@@ -100,8 +114,8 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
             "/api/tasks",
             json={
                 "project_id": proj["id"],
-                "title": "Спроектировать модуль приветствия",
-                "description": "Добавить имя пользователя в greet()",
+                "title": "Design the greeting module",
+                "description": "Add the user name to greet()",
                 "agent_id": "agy-architect",
                 "priority": "high",
                 "work_dirs": [str(sub_dir)],
@@ -120,7 +134,7 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
             f"/api/tasks/{task['id']}/handoff",
             json={
                 "target_agent_id": "qwen-coder",
-                "brief": "1. Изменить сигнатуру greet(name='World') в hello.py",
+                "brief": "1. Change greet(name='World') in hello.py",
                 "permission_mode": "ask_approval",
                 "auto_start": False,
             },
@@ -170,14 +184,14 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
             "read_only",
             lambda *_: asyncio.sleep(0, result=(True, "")),
         )
-        self.assertIn("ОШИБКА ДОСТУПА", denied)
+        self.assertIn("ACCESS DENIED", denied)
         self.assertFalse((self.project_dir / "new.txt").exists())
 
         # Ask approval rejects edit when user declines
         async def reject_cb(tool: str, summary: str, payload: dict) -> tuple[bool, str]:
             self.assertEqual(tool, "replace_in_file")
             self.assertIn("-    return 'hi'", payload["diff"])
-            return (False, "Не меняй кавычки")
+            return (False, "Do not change the quotes")
 
         res_rej = await execute_qwen_tool(
             "replace_in_file",
@@ -186,12 +200,12 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
             "ask_approval",
             reject_cb,
         )
-        self.assertIn("отклонил", res_rej)
+        self.assertIn("rejected", res_rej)
         self.assertIn("return 'hi'", (self.project_dir / "hello.py").read_text(encoding="utf-8"))
 
         # Ask approval applies edit when user approves
         async def approve_cb(tool: str, summary: str, payload: dict) -> tuple[bool, str]:
-            return (True, "Ок")
+            return (True, "Ok")
 
         res_ok = await execute_qwen_tool(
             "replace_in_file",
@@ -200,7 +214,7 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
             "ask_approval",
             approve_cb,
         )
-        self.assertIn("успешно применена", res_ok)
+        self.assertIn("applied successfully", res_ok)
         self.assertIn("return 'hello'", (self.project_dir / "hello.py").read_text(encoding="utf-8"))
 
     def test_cli_builders_and_xml_parser(self) -> None:
@@ -220,7 +234,7 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("--force", cur_agent_cmd)
 
         xml_calls = parse_fallback_tool_calls(
-            'Проверю файлы:\n<tool_call>{"name": "list_files", "arguments": {"path": "."}}</tool_call>'
+            'I will check the files:\n<tool_call>{"name": "list_files", "arguments": {"path": "."}}</tool_call>'
         )
         self.assertEqual(len(xml_calls), 1)
         self.assertEqual(xml_calls[0]["name"], "list_files")
@@ -257,16 +271,36 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
 
         denied = await self.client.post(
             "/api/agents",
-            json={"name": "Лишняя Qwen", "engine": "qwen", "system_prompt": "нет"},
+            json={"name": "Extra Qwen", "engine": "qwen", "system_prompt": "no"},
         )
         self.assertEqual(denied.status_code, 400)
 
         created = await self.client.post(
             "/api/agents",
-            json={"name": "Ещё Codex", "engine": "codex", "system_prompt": "да"},
+            json={"name": "Another Codex", "engine": "codex", "system_prompt": "yes"},
         )
         self.assertEqual(created.status_code, 200)
         self.assertEqual(created.json()["engine"], "codex")
+
+
+class SourceLanguageTests(unittest.TestCase):
+    def test_program_source_is_english(self) -> None:
+        root = Path(__file__).resolve().parent.parent
+        banned = []
+        for folder, names in (
+            (root / "app", "*.py"),
+            (root / "static", "*.js"),
+            (root / "static", "*.html"),
+            (root / "static", "*.css"),
+            (root / "tests", "*.py"),
+        ):
+            for path in folder.glob(names):
+                if "locales" in path.parts:
+                    continue
+                text = path.read_text(encoding="utf-8")
+                if any("\u0400" <= ch <= "\u04FF" for ch in text):
+                    banned.append(str(path.relative_to(root)))
+        self.assertEqual(banned, [])
 
 
 if __name__ == "__main__":

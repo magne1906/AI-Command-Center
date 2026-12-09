@@ -19,6 +19,7 @@ from ..config import (
 )
 from ..database import Database
 from ..git_tools import kill_process_tree_windows
+from ..i18n import localize_agent, localize_skill, reply_directive, tr
 from .cli_runners import run_cli_engine
 from .qwen_runner import fetch_lm_studio_models, run_qwen_agent
 
@@ -134,17 +135,17 @@ class RunManager:
             p = Path(d.strip())
             cand = p.resolve() if p.is_absolute() else (proj_root / p).resolve()
             if not cand.is_dir():
-                raise ValueError(f"Указанная рабочая папка не найдена: {d}")
+                raise ValueError(tr("Working folder was not found: {path}", path=d))
             if str(cand) not in resolved_list:
                 resolved_list.append(str(cand))
         return resolved_list or [str(proj_root)]
 
     def _build_skills_block(self, task: dict[str, Any], agent: dict[str, Any]) -> str:
         combined_ids = list(dict.fromkeys((agent.get("skill_ids") or []) + (task.get("skill_ids") or [])))
-        skills = self.db.get_skills_by_ids(combined_ids)
+        skills = [localize_skill(sk) for sk in self.db.get_skills_by_ids(combined_ids)]
         if not skills:
             return ""
-        chunks = ["### Подключённые скиллы (Skills — обязательно учитывай и применяй эти правила):"]
+        chunks = [tr("### Attached skills (apply these rules):")]
         for idx, sk in enumerate(skills, start=1):
             chunks.append(
                 f"#### {idx}. {sk['name']} [{sk['category']}]\n"
@@ -161,18 +162,19 @@ class RunManager:
         work_dirs: list[str],
         skills_block: str,
     ) -> str:
-        parts: list[str] = []
+        agent = localize_agent(agent)
+        parts: list[str] = [reply_directive()]
         if agent.get("system_prompt"):
-            parts.append(f"Роль и инструкции:\n{agent['system_prompt']}")
+            parts.append(tr("Role and instructions:") + "\n" + agent["system_prompt"])
         if skills_block:
             parts.append(skills_block)
         dirs_str = "\n".join(f"- {d}" for d in work_dirs)
-        parts.append(f"Целевые рабочие папки для выполнения задачи:\n{dirs_str}")
-        parts.append(f"Задача: {task['title']}")
+        parts.append(tr("Working folders for this task:") + "\n" + dirs_str)
+        parts.append(tr("Task:") + " " + task["title"])
         if task.get("description"):
-            parts.append(f"Описание задачи:\n{task['description']}")
+            parts.append(tr("Task description:") + "\n" + task["description"])
         if task.get("handoff_brief"):
-            parts.append(f"Техническое задание / Бриф (Handoff Brief):\n{task['handoff_brief']}")
+            parts.append(tr("Handoff brief:") + "\n" + task["handoff_brief"])
 
         recent = self.db.list_messages(task["id"])[-6:]
         if len(recent) > 1:
@@ -182,18 +184,18 @@ class RunManager:
                 if m["sender_type"] in ("user", "agent")
             )
             if hist:
-                parts.append(f"Контекст предыдущих сообщений по карточке:\n{hist}")
+                parts.append(tr("Earlier messages on this card:") + "\n" + hist)
 
-        parts.append(f"Текущий запрос:\n{user_prompt}")
+        parts.append(tr("Current request:") + "\n" + user_prompt)
         return "\n\n---\n\n".join(parts)
 
     def _build_qwen_messages(self, task: dict[str, Any], user_prompt: str) -> list[dict[str, str]]:
         msgs: list[dict[str, str]] = []
-        context_header = f"Карточка задачи: {task['title']}"
+        context_header = tr("Task card:") + " " + task["title"]
         if task.get("description"):
-            context_header += f"\nОписание:\n{task['description']}"
+            context_header += "\n" + tr("Description:") + "\n" + task["description"]
         if task.get("handoff_brief"):
-            context_header += f"\n\nТЗ от Архитектора:\n{task['handoff_brief']}"
+            context_header += "\n\n" + tr("Brief from the architect:") + "\n" + task["handoff_brief"]
 
         history = self.db.list_messages(task["id"])[-10:]
         injected_header = False
@@ -207,7 +209,7 @@ class RunManager:
                     msgs.append({"role": "user", "content": content})
             elif m["sender_type"] == "agent":
                 # Skip placeholder/empty messages from aborted runs
-                if m["content"].strip().startswith("*(Достигнут лимит шагов"):
+                if "*(step-limit)" in m["content"]:
                     continue
                 if msgs and msgs[-1]["role"] == "assistant":
                     msgs[-1]["content"] += f"\n\n{m['content'][:6000]}"
@@ -221,27 +223,28 @@ class RunManager:
     async def start_run(self, task_id: str, prompt: str, override_agent_id: Optional[str] = None) -> dict[str, Any]:
         self.refresh_settings_from_db()
         if task_id in self._active_runs:
-            raise ValueError("По этой задаче уже выполняется запуск агента.")
+            raise ValueError(tr("An agent is already running on this task."))
 
         task = self.db.get_task(task_id)
         if not task:
-            raise ValueError("Задача не найдена.")
+            raise ValueError(tr("Task not found."))
 
         project = self.db.get_project(task["project_id"])
         if not project:
-            raise ValueError("Проект задачи не найден.")
+            raise ValueError(tr("The task's project was not found."))
 
         project_path = project["path"]
         if not Path(project_path).is_dir():
-            raise ValueError(f"Папка проекта не существует: {project_path}")
+            raise ValueError(tr("Project folder does not exist: {path}", path=project_path))
 
         agent_id = override_agent_id or task.get("agent_id")
         if not agent_id:
-            raise ValueError("Назначьте агента на карточку перед запуском.")
+            raise ValueError(tr("Assign an agent to the card before starting."))
 
         agent = self.db.get_agent(agent_id)
         if not agent:
-            raise ValueError("Выбранный агент не найден.")
+            raise ValueError(tr("The selected agent was not found."))
+        agent = localize_agent(agent)
 
         if override_agent_id and override_agent_id != task.get("agent_id"):
             task = self.db.update_task(task_id, {"agent_id": override_agent_id}) or task
@@ -253,7 +256,7 @@ class RunManager:
         user_msg = self.db.add_message(
             task_id=task_id,
             sender_type="user",
-            sender_name="Вы",
+            sender_name=tr("You"),
             content=prompt,
             run_id=run_id,
         )
@@ -303,7 +306,7 @@ class RunManager:
                     task_id,
                     {
                         "status": "in_progress",
-                        "blocked_reason": "" if approved else f"Отклонено: {summary}",
+                        "blocked_reason": "" if approved else tr("Rejected: {summary}", summary=summary),
                     },
                 )
                 await self.broadcast("task_updated", {"task": resumed_task})
@@ -315,7 +318,7 @@ class RunManager:
                 choice = read_install_choice(self.db.get_settings_dict())
                 if choice["setup_complete"] and engine not in choice["enabled_engines"]:
                     raise RuntimeError(
-                        "Эта модель выключена в установке. Включите её через «Изменить набор моделей»."
+                        tr("This model is turned off. Turn it on with “Change model set”.")
                     )
                 new_session_id = task.get("external_session_id", "")
                 msg_meta: dict[str, Any] = {}
@@ -327,7 +330,7 @@ class RunManager:
                         base_url=self.settings.lm_studio_url,
                         api_key=self.settings.lm_studio_api_key,
                         model=qwen_model,
-                        system_prompt=agent.get("system_prompt", ""),
+                        system_prompt=reply_directive() + "\n\n" + (agent.get("system_prompt") or ""),
                         conversation_messages=qwen_msgs,
                         project_path=project_path,
                         work_dirs=work_dirs,
@@ -364,7 +367,7 @@ class RunManager:
                         register_pid=lambda pid: active.pids.append(pid),
                     )
                 else:
-                    raise RuntimeError(f"Неподдерживаемый движок агента: {engine}")
+                    raise RuntimeError(tr("Unsupported agent engine: {engine}", engine=engine))
 
                 agent_msg = self.db.add_message(
                     task_id=task_id,
@@ -395,15 +398,15 @@ class RunManager:
                 sys_msg = self.db.add_message(
                     task_id=task_id,
                     sender_type="system",
-                    sender_name="Система",
+                    sender_name=tr("System"),
                     engine=agent["engine"],
-                    content="Выполнение остановлено пользователем.",
+                    content=tr("Stopped by the user."),
                     run_id=run_id,
                 )
                 await self.broadcast("message_added", {"task_id": task_id, "message": sys_msg})
                 stopped_task = self.db.update_task(
                     task_id,
-                    {"status": "todo", "active_run_id": "", "blocked_reason": "Остановлено пользователем"},
+                    {"status": "todo", "active_run_id": "", "blocked_reason": tr("Stopped by the user")},
                 )
                 await self.broadcast("task_updated", {"task": stopped_task})
                 await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": False})
@@ -414,7 +417,7 @@ class RunManager:
                     sender_type="error",
                     sender_name=agent["name"],
                     engine=agent["engine"],
-                    content=f"Ошибка запуска: {exc}",
+                    content=tr("Run error: {error}", error=exc),
                     run_id=run_id,
                 )
                 await self.broadcast("message_added", {"task_id": task_id, "message": err_msg})
@@ -442,10 +445,10 @@ class RunManager:
         # Cancel any pending approvals for this task
         for appr in self.db.list_approvals(task_id):
             if appr["status"] == "pending":
-                self.db.resolve_approval(appr["id"], "rejected", "Запуск остановлен")
+                self.db.resolve_approval(appr["id"], "rejected", tr("Run stopped"))
                 waiter = self._approval_Waiters.pop(appr["id"], None)
                 if waiter and not waiter.done():
-                    waiter.set_result((False, "Запуск остановлен"))
+                    waiter.set_result((False, tr("Run stopped")))
 
         if active.asyncio_task and not active.asyncio_task.done():
             active.asyncio_task.cancel()

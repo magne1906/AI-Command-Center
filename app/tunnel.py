@@ -13,6 +13,7 @@ from typing import Any, Optional
 import httpx
 
 from .git_tools import kill_process_tree_windows
+from .i18n import tr
 
 CLOUDFLARE_URL_RE = re.compile(r"(https://[a-zA-Z0-9-]+\.trycloudflare\.com)")
 NGROK_URL_RE = re.compile(r"url=(https://[^\s\"']+)")
@@ -88,14 +89,14 @@ class TunnelManager:
         if provider == "ngrok":
             binary = detect_ngrok()
             if not binary:
-                raise RuntimeError("Не найден `ngrok.exe`. Используйте Cloudflare Tunnel или установите ngrok.")
+                raise RuntimeError(tr("ngrok.exe was not found. Use a Cloudflare Tunnel or install ngrok."))
             cmd = [binary, "http", str(local_port), "--log=stdout"]
         else:
             provider = "cloudflared"
             binary = detect_cloudflared()
             if not binary:
                 raise RuntimeError(
-                    "Не найден `cloudflared.exe`. Установите Cloudflare Tunnel (`winget install Cloudflare.cloudflared`)."
+                    tr("cloudflared.exe was not found. Install Cloudflare Tunnel (`winget install Cloudflare.cloudflared`).")
                 )
             cmd = [binary, "tunnel", "--url", f"http://127.0.0.1:{local_port}", "--no-autoupdate"]
 
@@ -141,7 +142,7 @@ class TunnelManager:
                 break
             if proc.poll() is not None:
                 tail = "\n".join(self._logs[-5:])
-                self._error = f"Туннель завершился с кодом {proc.returncode}: {tail}"
+                self._error = tr("Tunnel exited with code {code}: {tail}", code=proc.returncode, tail=tail)
                 break
             if provider == "ngrok" and not self._public_url:
                 try:

@@ -1,7 +1,7 @@
 {
   "name": "AI Command Center",
   "short_name": "AI Board",
-  "description": "Локальная доска задач для Antigravity, Cursor и Qwen (LM Studio)",
+  "description": "Local task board for Antigravity, Cursor, and Qwen (LM Studio)",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0b0f17",

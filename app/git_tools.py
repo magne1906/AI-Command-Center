@@ -4,6 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 from typing import Any, Optional
+from .i18n import tr
 
 
 def resolve_safe_path(
@@ -18,13 +19,13 @@ def resolve_safe_path(
     for allowed in roots:
         if candidate == allowed or allowed in candidate.parents:
             return candidate
-    raise ValueError(f"Путь '{relative_path}' выходит за пределы разрешённых рабочих папок.")
+    raise ValueError(tr("Path '{path}' is outside the allowed working folders.", path=relative_path))
 
 
 def get_git_overview(project_path: str) -> dict[str, Any]:
     root = Path(project_path)
     if not root.is_dir():
-        return {"is_git": False, "error": f"Папка не найдена: {project_path}", "branch": "", "files": [], "diff": ""}
+        return {"is_git": False, "error": tr("Folder not found: {path}", path=project_path), "branch": "", "files": [], "diff": ""}
 
     try:
         check = subprocess.run(
@@ -86,7 +87,7 @@ def get_git_overview(project_path: str) -> dict[str, Any]:
 
         diff_text = diff_proc.stdout
         if len(diff_text) > 120_000:
-            diff_text = diff_text[:120_000] + "\n\n... [diff обрезан до 120 КБ] ..."
+            diff_text = diff_text[:120_000] + "\n\n... [diff truncated at 120 KB] ..."
 
         return {
             "is_git": True,
@@ -123,18 +124,18 @@ def launch_external_action(
 ) -> dict[str, Any]:
     root = Path(project_path)
     if not root.is_dir():
-        return {"ok": False, "error": f"Папка проекта не существует: {project_path}"}
+        return {"ok": False, "error": tr("Project folder does not exist: {path}", path=project_path)}
 
     try:
         if action == "explorer":
             if os.name == "nt":
                 os.startfile(str(root))  # type: ignore[attr-defined]
-            return {"ok": True, "message": "Папка открыта в Проводнике"}
+            return {"ok": True, "message": tr("Folder opened in Explorer")}
 
         if action == "cursor_ide":
             binary = cursor_bin or "cursor"
             subprocess.Popen([binary, str(root)], cwd=str(root), shell=(os.name == "nt"))
-            return {"ok": True, "message": "Проект открывается в Cursor IDE"}
+            return {"ok": True, "message": tr("Project is opening in Cursor IDE")}
 
         if action == "agy_terminal":
             binary = agy_bin or "agy"
@@ -143,7 +144,7 @@ def launch_external_action(
                 if prompt:
                     cmd_args.extend(["-i", prompt[:1500]])
                 subprocess.Popen(cmd_args, cwd=str(root))
-            return {"ok": True, "message": "Запущено интерактивное окно Antigravity CLI"}
+            return {"ok": True, "message": tr("Antigravity CLI window started")}
 
         if action == "powershell":
             if os.name == "nt":
@@ -151,8 +152,8 @@ def launch_external_action(
                     ["cmd.exe", "/c", "start", "PowerShell", "powershell.exe", "-NoExit"],
                     cwd=str(root),
                 )
-            return {"ok": True, "message": "Открыто окно PowerShell в папке проекта"}
+            return {"ok": True, "message": tr("PowerShell opened in the project folder")}
 
-        return {"ok": False, "error": f"Неизвестное действие: {action}"}
+        return {"ok": False, "error": tr("Unknown action: {action}", action=action)}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

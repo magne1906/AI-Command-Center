@@ -48,15 +48,15 @@ def find_free_port(preferred: int, host: str = "0.0.0.0") -> int:
 def main() -> None:
     settings = AppSettings()
     parser = argparse.ArgumentParser(description="AI Command Center for Windows (Antigravity + Cursor + Qwen)")
-    parser.add_argument("--host", default=settings.host, help="Хост сервера (по умолчанию 0.0.0.0 для доступа по Wi-Fi)")
-    parser.add_argument("--port", type=int, default=0, help="Порт сервера (по умолчанию 8765 или ближайший свободный)")
-    parser.add_argument("--open", action="store_true", help="Автоматически открыть доску в браузере")
+    parser.add_argument("--host", default=settings.host, help="Server host (default 0.0.0.0 so phones on Wi-Fi can connect)")
+    parser.add_argument("--port", type=int, default=0, help="Server port (default 8765, or the next free port)")
+    parser.add_argument("--open", action="store_true", help="Open the board in the browser")
     args = parser.parse_args()
 
     if args.open and args.port == 0:
         existing_url = find_existing_instance(settings.port)
         if existing_url:
-            print(f"\n  AI Command Center уже запущен: {existing_url} — открываю в браузере...", flush=True)
+            print(f"\n  AI Command Center is already running: {existing_url} — opening the browser...", flush=True)
             webbrowser.open(existing_url)
             return
 
@@ -65,7 +65,7 @@ def main() -> None:
     app.state.settings.port = port
 
     url = f"http://127.0.0.1:{port}"
-    print(f"\n  AI Command Center запущен: {url}", flush=True)
+    print(f"\n  AI Command Center is running: {url}", flush=True)
     if args.open:
         Timer(1.2, lambda: webbrowser.open(url)).start()
 

@@ -1,21 +1,21 @@
 const COLUMNS = [
-  { id: "backlog", title: "Бэклог", color: "#64748b" },
-  { id: "todo", title: "К выполнению", color: "#38bdf8" },
-  { id: "in_progress", title: "В работе", color: "#818cf8" },
-  { id: "waiting_approval", title: "Ждёт подтверждения", color: "#f59e0b" },
-  { id: "review", title: "На проверке", color: "#34d399" },
-  { id: "done", title: "Готово", color: "#10b981" },
+  { id: "backlog", title: "Backlog", color: "#64748b" },
+  { id: "todo", title: "To do", color: "#38bdf8" },
+  { id: "in_progress", title: "In progress", color: "#818cf8" },
+  { id: "waiting_approval", title: "Waiting for approval", color: "#f59e0b" },
+  { id: "review", title: "In review", color: "#34d399" },
+  { id: "done", title: "Done", color: "#10b981" },
 ];
 
 const ROLE_LABELS = {
-  architect: "Архитектор",
-  developer: "Разработчик",
-  reviewer: "Код-ревьюер",
-  seo: "SEO-специалист",
-  marketer: "Маркетолог",
-  web_designer: "Веб-дизайнер",
-  qa: "QA / Тестировщик",
-  copywriter: "Копирайтер",
+  architect: "Architect",
+  developer: "Developer",
+  reviewer: "Code reviewer",
+  seo: "SEO specialist",
+  marketer: "Marketer",
+  web_designer: "Web designer",
+  qa: "QA / tester",
+  copywriter: "Copywriter",
 };
 
 const state = {
@@ -43,7 +43,7 @@ const state = {
 };
 
 function getRoleLabel(role) {
-  return ROLE_LABELS[role] || role || "Специалист";
+  return (ROLE_LABELS[role] ? tr(ROLE_LABELS[role]) : role) || tr("Specialist");
 }
 
 function escapeHtml(str) {
@@ -79,8 +79,12 @@ function renderMarkdownLite(text) {
 
 async function api(path, options = {}) {
   const opts = {
-    headers: { "Content-Type": "application/json" },
     ...options,
+    headers: {
+      "Content-Type": "application/json",
+      "X-AICC-Lang": document.documentElement.dataset.lang || "en",
+      ...(options.headers || {}),
+    },
   };
   const resp = await fetch(path, opts);
   if (!resp.ok) {
@@ -94,7 +98,61 @@ async function api(path, options = {}) {
   return resp.json();
 }
 
+const UI_LANGS = ["en", "uk", "ru", "es", "pt"];
+
+function browserInterfaceLang() {
+  const list = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "en"];
+  for (const item of list) {
+    let code = String(item || "").toLowerCase().split("-")[0];
+    if (code === "ua") code = "uk";
+    if (UI_LANGS.includes(code)) return code;
+  }
+  return "en";
+}
+
+async function loadInterfaceLanguage() {
+  try {
+    window.AICC_I18N = await api("/api/i18n");
+  } catch (_) {
+    window.AICC_I18N = { messages: {}, skills: {}, agents: {} };
+  }
+  applyI18n();
+  document.documentElement.classList.add("i18n-ready");
+}
+
+async function applyInterfaceLanguage(choice) {
+  const picked = UI_LANGS.includes(choice) ? choice : "auto";
+  try {
+    if (picked === "auto") localStorage.removeItem("aicc.lang");
+    else localStorage.setItem("aicc.lang", picked);
+  } catch (_) {}
+  const lang = picked === "auto" ? browserInterfaceLang() : picked;
+  document.documentElement.lang = lang;
+  document.documentElement.dataset.lang = lang;
+  document.documentElement.dataset.langChoice = picked;
+  const select = document.getElementById("setUiLanguage");
+  if (select && select.value !== picked) select.value = picked;
+  await loadInterfaceLanguage();
+  renderProjects();
+  renderEngineChrome();
+  populateAgentDropdowns();
+  renderBoard();
+  if (document.getElementById("newTaskModal")?.classList.contains("open")) renderNewTaskFoldersAndSkills();
+  if (document.getElementById("skillsModal")?.classList.contains("open")) renderSkillsList();
+  if (document.getElementById("agentsModal")?.classList.contains("open")) renderAgentsList();
+  if (state.activeTaskId) {
+    syncDrawerHeader();
+    renderChatFeed();
+    renderApprovalBanner();
+  }
+  if (remoteAccessData) applyRemoteAccessUi(remoteAccessData);
+  if (document.getElementById("setupModal")?.classList.contains("open")) {
+    renderSetupForm(state.diagnostics || {});
+  }
+}
+
 async function initApp() {
+  await loadInterfaceLanguage();
   if (location.search.includes("token=")) {
     history.replaceState({}, document.title, location.pathname);
   }
@@ -145,12 +203,12 @@ function connectWebSocket() {
   const ind = document.getElementById("wsIndicator");
 
   ws.onopen = () => {
-    ind.textContent = "● Онлайн";
+    ind.textContent = tr("● Online");
     ind.style.color = "var(--success)";
   };
 
   ws.onclose = () => {
-    ind.textContent = "○ Переподключение...";
+    ind.textContent = tr("○ Reconnecting...");
     ind.style.color = "var(--warn)";
     setTimeout(connectWebSocket, 2500);
   };
@@ -239,9 +297,9 @@ function handleWsEvent(type, data) {
 }
 
 const FALLBACK_ENGINE_CATALOG = [
-  { id: "antigravity", label: "Antigravity", hint: "CLI agy. Архитектор и разработчик." },
-  { id: "cursor", label: "Cursor", hint: "cursor-agent и открытие проекта в IDE." },
-  { id: "qwen", label: "Qwen, локально", hint: "PolyStrata, LM Studio или Ollama. Если сервер уже запущен, ниже можно отметить конкретные модели." },
+  { id: "antigravity", label: "Antigravity", hint: "agy CLI. Architect and developer." },
+  { id: "cursor", label: "Cursor", hint: "cursor-agent, and opening the project in the IDE." },
+  { id: "qwen", label: "Qwen, local", hint: "PolyStrata, LM Studio, or Ollama. If the server is already running, you can pick models below." },
   { id: "claude", label: "Claude Code", hint: "CLI claude." },
   { id: "codex", label: "Codex", hint: "CLI codex." },
 ];
@@ -266,12 +324,12 @@ function isEngineEnabled(engineId) {
 function engineStatusText(engineId, diag) {
   const row = (diag && diag[engineId]) || {};
   if (engineId === "antigravity") {
-    return row.available ? (row.ls_connected ? "LS + CLI" : "agy готов") : "не найден";
+    return row.available ? (row.ls_connected ? "LS + CLI" : tr("agy ready")) : tr("not found");
   }
   if (engineId === "qwen") {
-    return row.available ? row.recommended || "онлайн" : "сервер выкл.";
+    return row.available ? row.recommended || tr("online") : tr("server off");
   }
-  return row.available ? "CLI готов" : "не найден";
+  return row.available ? tr("CLI ready") : tr("not found");
 }
 
 function renderEngineChrome() {
@@ -286,9 +344,9 @@ function renderEngineChrome() {
       row.innerHTML = `
         <div class="engine-status-left">
           <span class="status-dot" id="dot-${engine.id}"></span>
-          <span>${escapeHtml(engine.label)}</span>
+          <span>${escapeHtml(tr(engine.label))}</span>
         </div>
-        <span class="engine-meta" id="meta-${engine.id}">проверка...</span>
+        <span class="engine-meta" id="meta-${engine.id}">${tr("checking...")}</span>
       `;
       list.appendChild(row);
     });
@@ -306,11 +364,11 @@ function renderEngineChrome() {
       span.onclick = () => setEngineFilter(id);
       pills.appendChild(span);
     };
-    addPill("all", "Все агенты");
+    addPill("all", tr("All agents"));
     catalog.forEach((engine) => {
       if (!isEngineEnabled(engine.id)) return;
       const mark = ENGINE_MARK[engine.id] || "•";
-      addPill(engine.id, `${mark} ${engine.label}`);
+      addPill(engine.id, `${mark} ${tr(engine.label)}`);
     });
     if (current !== "all" && !isEngineEnabled(current)) {
       setEngineFilter("all");
@@ -325,7 +383,7 @@ function renderEngineChrome() {
       if (!isEngineEnabled(engine.id) && engine.id !== prev) return;
       const opt = document.createElement("option");
       opt.value = engine.id;
-      opt.textContent = engine.label;
+      opt.textContent = tr(engine.label);
       sel.appendChild(opt);
     });
     if (prev && [...sel.options].some((opt) => opt.value === prev)) sel.value = prev;
@@ -351,7 +409,7 @@ function applyEngineDiagnostics(d) {
   if (!sel) return;
   const allowed = state.bootstrapSettings.enabled_qwen_models || [];
   const models = (d.qwen?.models || []).filter((name) => !allowed.length || allowed.includes(name));
-  sel.innerHTML = `<option value="">Выбрать с сервера...</option>`;
+  sel.innerHTML = `<option value="">${tr("Pick from the server...")}</option>`;
   models.forEach((name) => {
     const opt = document.createElement("option");
     opt.value = name;
@@ -371,7 +429,7 @@ async function refreshDiagnostics() {
 function engineLabel(engineId) {
   const item = activeEngineCatalog().find((engine) => engine.id === engineId);
   const mark = ENGINE_MARK[engineId] || "•";
-  return `${mark} ${item ? item.label : engineId}`;
+  return `${mark} ${item ? tr(item.label) : engineId}`;
 }
 
 function renderProjects() {
@@ -390,7 +448,7 @@ function renderProjects() {
   });
 
   const active = state.projects.find((p) => p.id === state.activeProjectId);
-  document.getElementById("activeProjectName").textContent = active ? active.name : "Нет выбранного проекта";
+  document.getElementById("activeProjectName").textContent = active ? active.name : tr("No project selected");
   document.getElementById("activeProjectPath").textContent = active ? active.path : "";
 }
 
@@ -409,7 +467,8 @@ function populateAgentDropdowns() {
     if (!el) return;
     const keepId = id === "drawerAgent" ? el.value : "";
     el.innerHTML = "";
-    state.agents.forEach((a) => {
+    state.agents.forEach((raw) => {
+      const a = viewAgent(raw);
       if (!isEngineEnabled(a.engine) && a.id !== keepId) return;
       const opt = document.createElement("option");
       opt.value = a.id;
@@ -481,7 +540,7 @@ function renderBoard() {
       <div class="col-header">
         <div class="col-title-wrap">
           <span class="col-dot" style="background:${col.color}"></span>
-          <span>${col.title}</span>
+          <span>${tr(col.title)}</span>
         </div>
         <span class="badge-count">${colTasks.length}</span>
       </div>
@@ -503,7 +562,7 @@ function renderBoard() {
       card.ondragstart = (e) => e.dataTransfer.setData("text/plain", t.id);
       card.onclick = () => openTaskDrawer(t.id);
 
-      const prioLabel = t.priority === "high" ? "Высокий" : t.priority === "low" ? "Низкий" : "Средний";
+      const prioLabel = tr(t.priority === "high" ? "High" : t.priority === "low" ? "Low" : "Medium");
       const permIcon =
         t.permission_mode === "read_only"
           ? "🔒"
@@ -524,7 +583,7 @@ function renderBoard() {
         ${t.description ? `<div class="card-desc">${escapeHtml(t.description)}</div>` : ""}
         ${t.blocked_reason ? `<div class="card-alert">⚠ ${escapeHtml(t.blocked_reason)}</div>` : ""}
         <div class="card-footer">
-          <span>${escapeHtml(ag ? getRoleLabel(ag.role) : "Без агента")}</span>
+          <span>${escapeHtml(ag ? getRoleLabel(ag.role) : tr("No agent"))}</span>
           <span>${extrasBadge}${permIcon} 💬 ${t.message_count || 0}</span>
         </div>
       `;
@@ -541,13 +600,13 @@ function renderFolderChips(containerId, dirs, onRemove) {
   if (!wrap) return;
   wrap.innerHTML = "";
   if (!dirs.length) {
-    wrap.innerHTML = `<span style="font-size:12px; color:var(--text-dim);">По умолчанию: корневая папка проекта</span>`;
+    wrap.innerHTML = `<span style="font-size:12px; color:var(--text-dim);">${tr("Default: project root folder")}</span>`;
     return;
   }
   dirs.forEach((dir, idx) => {
     const chip = document.createElement("span");
     chip.className = "folder-chip";
-    chip.innerHTML = `<span>📁 ${escapeHtml(dir)}</span><button type="button" title="Убрать папку">✕</button>`;
+    chip.innerHTML = `<span>📁 ${escapeHtml(dir)}</span><button type="button" title="${tr("Remove folder")}">✕</button>`;
     chip.querySelector("button").onclick = () => onRemove(idx);
     wrap.appendChild(chip);
   });
@@ -558,16 +617,17 @@ function renderSkillSelectorChips(containerId, selectedIds, onToggle, inheritedI
   if (!wrap) return;
   wrap.innerHTML = "";
   if (!state.skills.length) {
-    wrap.innerHTML = `<span style="font-size:12px; color:var(--text-dim);">Скиллов пока нет — добавьте их в разделе «🧩 Скиллы»</span>`;
+    wrap.innerHTML = `<span style="font-size:12px; color:var(--text-dim);">${tr("No skills yet. Add them in Skills.")}</span>`;
     return;
   }
-  state.skills.forEach((sk) => {
+  state.skills.forEach((raw) => {
+    const sk = viewSkill(raw);
     const isInherited = inheritedIds.includes(sk.id);
     const isSelected = selectedIds.includes(sk.id) || isInherited;
     const chip = document.createElement("span");
     chip.className = "skill-chip" + (isSelected ? " selected" : "");
-    chip.title = `${sk.category}: ${sk.description || sk.name}` + (isInherited ? " (включён в профиль агента)" : "");
-    chip.textContent = `🧩 ${sk.name}` + (isInherited ? " • агент" : "");
+    chip.title = `${sk.category}: ${sk.description || sk.name}` + (isInherited ? " (" + tr("included in the agent profile") + ")" : "");
+    chip.textContent = `🧩 ${sk.name}` + (isInherited ? " • " + tr("agent") : "");
     chip.onclick = () => {
       if (isInherited) return;
       onToggle(sk.id);
@@ -587,7 +647,7 @@ function openFolderBrowser(initialPath, onPicked) {
 
 async function loadFsDirs(targetPath = "") {
   const listEl = document.getElementById("fsDirsList");
-  listEl.innerHTML = `<div style="padding:12px; color:var(--text-muted);">Загрузка списка папок...</div>`;
+  listEl.innerHTML = `<div style="padding:12px; color:var(--text-muted);">${tr("Loading folders...")}</div>`;
   try {
     const data = await api(`/api/fs/dirs?path=${encodeURIComponent(targetPath || "")}`);
     document.getElementById("fsCurrentPath").value = data.current || "";
@@ -607,7 +667,7 @@ async function loadFsDirs(targetPath = "") {
 
     listEl.innerHTML = "";
     if (!data.dirs || !data.dirs.length) {
-      listEl.innerHTML = `<div style="padding:14px; color:var(--text-dim); text-align:center;">Внутри нет подпапок — нажмите <b>«✓ Выбрать текущую папку»</b> ниже</div>`;
+      listEl.innerHTML = `<div style="padding:14px; color:var(--text-dim); text-align:center;">${tr("No subfolders. Use “Use this folder” below.")}</div>`;
       return;
     }
 
@@ -616,7 +676,7 @@ async function loadFsDirs(targetPath = "") {
       row.className = "fs-row";
       row.innerHTML = `
         <span class="fs-row-name">📁 ${escapeHtml(d.name)}</span>
-        <button type="button" class="btn btn-sm">Выбрать</button>
+        <button type="button" class="btn btn-sm">${tr("Select")}</button>
       `;
       row.querySelector(".fs-row-name").onclick = () => loadFsDirs(d.path);
       row.querySelector("button").onclick = (e) => {
@@ -626,7 +686,7 @@ async function loadFsDirs(targetPath = "") {
       listEl.appendChild(row);
     });
   } catch (err) {
-    listEl.innerHTML = `<div style="padding:12px; color:var(--danger);">Ошибка: ${escapeHtml(err.message)}</div>`;
+    listEl.innerHTML = `<div style="padding:12px; color:var(--danger);">${tr("Error:")} ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -695,14 +755,14 @@ function syncDrawerHeader() {
   const activeDirs = (t.work_dirs && t.work_dirs.length) ? t.work_dirs : (ag?.work_dirs?.length ? ag.work_dirs : [proj?.path || "."]);
   const activeSkillIds = Array.from(new Set([...(ag?.skill_ids || []), ...(t.skill_ids || [])]));
   const activeSkillNames = activeSkillIds
-    .map((id) => state.skills.find((s) => s.id === id)?.name)
+    .map((id) => viewSkill(state.skills.find((s) => s.id === id) || { id }).name)
     .filter(Boolean);
 
   const summaryBar = document.getElementById("drawerScopeSummary");
   summaryBar.innerHTML = `
-    <span>📁 <b>Папки:</b> ${escapeHtml(activeDirs.join(", "))}</span>
-    ${activeSkillNames.length ? `<span>· 🧩 <b>Скиллы:</b> ${escapeHtml(activeSkillNames.join(", "))}</span>` : ""}
-    <button class="btn btn-sm btn-ghost" style="padding:2px 7px; margin-left:auto;" onclick="switchDrawerTab('details')">Изменить папки/скиллы</button>
+    <span>📁 <b>${tr("Folders:")}</b> ${escapeHtml(activeDirs.join(", "))}</span>
+    ${activeSkillNames.length ? `<span>· 🧩 <b>${tr("Skills:")}</b> ${escapeHtml(activeSkillNames.join(", "))}</span>` : ""}
+    <button class="btn btn-sm btn-ghost" style="padding:2px 7px; margin-left:auto;" onclick="switchDrawerTab('details')">${tr("Change folders / skills")}</button>
   `;
 
   // Drawer Details Tab: Work Dirs & Skills chips
@@ -728,8 +788,8 @@ function syncDrawerHeader() {
   document.getElementById("btnStopRun").style.display = running ? "inline-flex" : "none";
   document.getElementById("btnSendRun").disabled = running;
   document.getElementById("runStateLabel").textContent = running
-    ? "● Агент выполняет задачу..."
-    : "Готов к запуску (Ctrl+Enter)";
+    ? tr("● The agent is working...")
+    : tr("Ready to run (Ctrl+Enter)");
 }
 
 async function addDrawerWorkDir() {
@@ -763,7 +823,7 @@ function renderChatFeed() {
   if (msgs.length === 0 && !state.liveStreams[state.activeTaskId]) {
     feed.innerHTML = `
       <div style="text-align:center; color:var(--text-dim); margin:auto; padding:32px;">
-        Пока нет сообщений. Напишите задачу или нажмите <b>«Запустить агента»</b>, чтобы выбранный специалист приступил к работе в указанных папках.
+        ${tr("No messages yet. Write a task or press Run agent.")}
       </div>
     `;
     return;
@@ -781,12 +841,12 @@ function renderChatFeed() {
         : "msg-agent";
     div.className = `msg-bubble ${cls}`;
     const time = m.created_at
-      ? new Date(m.created_at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })
+      ? new Date(m.created_at).toLocaleTimeString(document.documentElement.lang || "en", { hour: "2-digit", minute: "2-digit" })
       : "";
     const toolsUsed = Array.isArray(m.metadata?.tools) ? m.metadata.tools : [];
     const savedToolsHtml = toolsUsed.length
       ? `<details style="margin-bottom:8px; font-size:12px; color:var(--text-muted); background:rgba(0,0,0,0.25); padding:6px 10px; border-radius:6px;">
-           <summary style="cursor:pointer; font-weight:600;">🛠 Выполнено инструментов: ${toolsUsed.length}</summary>
+           <summary style="cursor:pointer; font-weight:600;">${tr("Tools used:")} ${toolsUsed.length}</summary>
            <div class="tool-log-list" style="margin-top:6px;">${toolsUsed.map((t) => `<div class="tool-log-item">${escapeHtml(t)}</div>`).join("")}</div>
          </details>`
       : "";
@@ -810,17 +870,17 @@ function renderChatFeed() {
       : "";
     const reasoningHtml = live.reasoning
       ? `<details open style="margin-bottom:8px; font-size:12px; color:var(--text-muted); background:rgba(0,0,0,0.25); padding:6px 10px; border-radius:6px;">
-           <summary style="cursor:pointer; font-weight:600;">💭 Размышление модели (${live.reasoning.length} симв.)</summary>
+           <summary style="cursor:pointer; font-weight:600;">${tr("Model reasoning")} (${live.reasoning.length})</summary>
            <div style="margin-top:4px; white-space:pre-wrap; max-height:160px; overflow:auto;">${escapeHtml(live.reasoning.slice(-1800))}</div>
          </details>`
       : "";
     box.innerHTML = `
       <div class="msg-header" style="color: var(--agy-color);">
-        <span>⚡ Потоковый вывод агента ${live.status ? "— " + escapeHtml(live.status) : ""}</span>
+        <span>${tr("Live agent output")} ${live.status ? "— " + escapeHtml(live.status) : ""}</span>
       </div>
       ${toolsHtml}
       ${reasoningHtml}
-      <div class="msg-content">${renderMarkdownLite(live.text || (live.reasoning ? "Формулирует ответ..." : "..."))}</div>
+      <div class="msg-content">${renderMarkdownLite(live.text || (live.reasoning ? tr("Writing a reply...") : "..."))}</div>
     `;
     feed.appendChild(box);
   }
@@ -845,13 +905,13 @@ function renderApprovalBanner() {
   const div = document.createElement("div");
   div.className = "approval-banner";
   div.innerHTML = `
-    <div class="approval-title">🛡 Требуется подтверждение действия (${escapeHtml(pending.tool_name)})</div>
+    <div class="approval-title">${tr("Approval required")} (${escapeHtml(pending.tool_name)})</div>
     <div style="font-size:13px;">${escapeHtml(pending.summary)}</div>
     <div class="approval-preview">${escapeHtml(preview)}</div>
     <div class="row-inline">
-      <input type="text" id="approvalNoteInput" style="flex:1;" placeholder="Комментарий агенту (необязательно)..." />
-      <button class="btn btn-danger" onclick="decideApproval('${pending.id}', false)">Отклонить</button>
-      <button class="btn btn-success" onclick="decideApproval('${pending.id}', true)">✓ Разрешить</button>
+      <input type="text" id="approvalNoteInput" style="flex:1;" placeholder="${tr("Note for the agent (optional)...")}" />
+      <button class="btn btn-danger" onclick="decideApproval('${pending.id}', false)">${tr("Reject")}</button>
+      <button class="btn btn-success" onclick="decideApproval('${pending.id}', true)">${tr("Allow")}</button>
     </div>
   `;
   container.appendChild(div);
@@ -886,7 +946,7 @@ async function sendAndRunTask() {
 
   const agentId = document.getElementById("drawerAgent").value;
   input.value = "";
-  state.liveStreams[state.activeTaskId] = { text: "", reasoning: "", tools: [], status: "Запуск..." };
+  state.liveStreams[state.activeTaskId] = { text: "", reasoning: "", tools: [], status: tr("Starting...") };
   state.activeTaskDetail.is_running = true;
   syncDrawerHeader();
   renderChatFeed();
@@ -900,7 +960,7 @@ async function sendAndRunTask() {
     delete state.liveStreams[state.activeTaskId];
     state.activeTaskDetail.is_running = false;
     syncDrawerHeader();
-    alert("Ошибка запуска: " + err.message);
+    alert(tr("Could not start:") + " " + err.message);
   }
 }
 
@@ -915,11 +975,11 @@ async function executeHandoff() {
   const targetAgentId = document.getElementById("handoffTargetAgent").value;
   const permMode = document.getElementById("handoffPermMode").value;
   if (!brief) {
-    alert("Заполните текст ТЗ / брифа (Handoff Brief) перед передачей исполнителю.");
+    alert(tr("Write the brief before handing it off."));
     return;
   }
   switchDrawerTab("chat");
-  state.liveStreams[state.activeTaskId] = { text: "", reasoning: "", tools: [], status: "Передача ТЗ и запуск..." };
+  state.liveStreams[state.activeTaskId] = { text: "", reasoning: "", tools: [], status: tr("Handing off and starting...") };
   try {
     await api(`/api/tasks/${state.activeTaskId}/handoff`, {
       method: "POST",
@@ -935,13 +995,13 @@ async function executeHandoff() {
     syncDrawerHeader();
     renderChatFeed();
   } catch (err) {
-    alert("Ошибка передачи задачи: " + err.message);
+    alert(tr("Could not hand off:") + " " + err.message);
   }
 }
 
 async function deleteCurrentTask() {
   if (!state.activeTaskId) return;
-  if (!confirm("Удалить эту карточку задачи?")) return;
+  if (!confirm(tr("Delete this task card?"))) return;
   await api(`/api/tasks/${state.activeTaskId}`, { method: "DELETE" });
   closeTaskDrawer();
   await loadTasks();
@@ -950,7 +1010,7 @@ async function deleteCurrentTask() {
 /* Modal: New Task */
 function openNewTaskModal() {
   if (!state.activeProjectId) {
-    alert("Сначала добавьте проект.");
+    alert(tr("Add a project first."));
     return;
   }
   document.getElementById("newTaskTitle").value = "";
@@ -1009,10 +1069,10 @@ function renderNewTaskFoldersAndSkills() {
 async function submitNewTask() {
   const title = document.getElementById("newTaskTitle").value.trim();
   if (!title) {
-    alert("Введите название задачи.");
+    alert(tr("Enter a task title."));
     return;
   }
-  // Auto-include typed folder if user forgot to click "+ Папка"
+  // Auto-include a typed folder if the user did not click "+ Folder"
   const pendingDir = document.getElementById("newTaskDirInput").value.trim();
   if (pendingDir && !state.newTaskWorkDirs.includes(pendingDir)) {
     state.newTaskWorkDirs.push(pendingDir);
@@ -1045,7 +1105,7 @@ async function submitNewTask() {
       openTaskDrawer(task.id);
     }
   } catch (err) {
-    alert("Ошибка создания задачи: " + err.message);
+    alert(tr("Could not create the task:") + " " + err.message);
   }
 }
 
@@ -1074,7 +1134,7 @@ async function submitNewProject() {
   const path = document.getElementById("projPath").value.trim();
   const description = document.getElementById("projDesc").value.trim();
   if (!name || !path) {
-    alert("Укажите название и путь к папке проекта.");
+    alert(tr("Enter a project name and folder."));
     return;
   }
   try {
@@ -1086,7 +1146,7 @@ async function submitNewProject() {
     closeModal("projectModal");
     await selectProject(proj.id);
   } catch (err) {
-    alert("Ошибка: " + err.message);
+    alert(tr("Error:") + " " + err.message);
   }
 }
 
@@ -1096,16 +1156,16 @@ async function openGitModal() {
   toggleMobileSidebar(false);
   document.getElementById("gitModal").classList.add("open");
   const body = document.getElementById("gitModalBody");
-  body.innerHTML = "Чтение статуса Git...";
+  body.innerHTML = tr("Reading git status...");
   try {
     const info = await api(`/api/projects/${state.activeProjectId}/git`);
     if (!info.is_git) {
-      body.innerHTML = `<div style="color:var(--warn);">${escapeHtml(info.error || "Папка проекта не инициализирована как Git-репозиторий.")}</div>`;
+      body.innerHTML = `<div style="color:var(--warn);">${escapeHtml(info.error || tr("This project folder is not a Git repository."))}</div>`;
       return;
     }
     const filesHtml = info.files.length
       ? info.files.map((f) => `<div><code>${escapeHtml(f.status)}</code> ${escapeHtml(f.path)}</div>`).join("")
-      : `<div style="color:var(--success);">Рабочее дерево чистое — незакоммиченных изменений нет.</div>`;
+      : `<div style="color:var(--success);">${tr("Working tree is clean. There is nothing to commit.")}</div>`;
 
     const coloredDiff = (info.diff || "")
       .split("\n")
@@ -1119,14 +1179,14 @@ async function openGitModal() {
       .join("\n");
 
     body.innerHTML = `
-      <div style="margin-bottom:12px;">Ветка: <b>${escapeHtml(info.branch)}</b> · Изменённых файлов: <b>${info.files.length}</b></div>
+      <div style="margin-bottom:12px;">${tr("Branch:")} <b>${escapeHtml(info.branch)}</b> · ${tr("Changed files:")} <b>${info.files.length}</b></div>
       <div style="background:var(--bg-surface); padding:10px 12px; border-radius:6px; margin-bottom:12px; font-size:12.5px; max-height:130px; overflow:auto;">
         ${filesHtml}
       </div>
       ${coloredDiff ? `<div class="diff-box">${coloredDiff}</div>` : ""}
     `;
   } catch (err) {
-    body.innerHTML = `<div style="color:var(--danger);">Ошибка: ${escapeHtml(err.message)}</div>`;
+    body.innerHTML = `<div style="color:var(--danger);">${tr("Error:")} ${escapeHtml(err.message)}</div>`;
   }
 }
 
@@ -1142,10 +1202,11 @@ function renderSkillsList() {
   const wrap = document.getElementById("skillsListContainer");
   wrap.innerHTML = "";
   if (!state.skills.length) {
-    wrap.innerHTML = `<div style="color:var(--text-dim);">Список скиллов пуст. Создайте первый скилл ниже или импортируйте SKILL.md.</div>`;
+    wrap.innerHTML = `<div style="color:var(--text-dim);">${tr("No skills yet. Create one below or import a SKILL.md.")}</div>`;
     return;
   }
-  state.skills.forEach((sk) => {
+  state.skills.forEach((raw) => {
+    const sk = viewSkill(raw);
     const div = document.createElement("div");
     div.style.cssText = "background:var(--bg-surface); border:1px solid var(--border); border-radius:8px; padding:12px;";
     div.innerHTML = `
@@ -1155,13 +1216,13 @@ function renderSkillsList() {
           <span class="role-badge" style="margin-left:8px;">${escapeHtml(sk.category)}</span>
         </div>
         <div class="row-inline">
-          <button class="btn btn-sm" onclick="editSkill('${sk.id}')">Изменить</button>
-          <button class="btn btn-sm btn-danger" onclick="removeSkill('${sk.id}')">Удалить</button>
+          <button class="btn btn-sm" onclick="editSkill('${sk.id}')">${tr("Edit")}</button>
+          <button class="btn btn-sm btn-danger" onclick="removeSkill('${sk.id}')">${tr("Delete")}</button>
         </div>
       </div>
       ${sk.description ? `<div style="font-size:12.5px; color:var(--text-muted); margin-bottom:6px;">${escapeHtml(sk.description)}</div>` : ""}
       <details style="font-size:12px; color:var(--text-dim);">
-        <summary style="cursor:pointer;">Показать инструкции скилла</summary>
+        <summary style="cursor:pointer;">${tr("Show skill instructions")}</summary>
         <div style="margin-top:6px; white-space:pre-wrap; color:var(--text-main); background:var(--bg-app); padding:8px; border-radius:6px;">${escapeHtml(sk.instructions)}</div>
       </details>
     `;
@@ -1170,37 +1231,46 @@ function renderSkillsList() {
 }
 
 function editSkill(skillId) {
-  const sk = state.skills.find((s) => s.id === skillId);
-  if (!sk) return;
+  const raw = state.skills.find((s) => s.id === skillId);
+  if (!raw) return;
+  const sk = viewSkill(raw);
   document.getElementById("editSkillId").value = sk.id;
   document.getElementById("skillNameInput").value = sk.name;
-  document.getElementById("skillCategoryInput").value = sk.category || "Общее";
+  document.getElementById("skillCategoryInput").value = sk.category || tr("General");
   document.getElementById("skillDescInput").value = sk.description || "";
   document.getElementById("skillInstructionsInput").value = sk.instructions || "";
-  document.getElementById("skillFormTitle").textContent = `✎ Редактирование скилла: ${sk.name}`;
+  document.getElementById("skillFormTitle").textContent = tr("Editing skill:") + " " + sk.name;
   document.getElementById("btnCancelSkillEdit").style.display = "inline-flex";
 }
 
 function resetSkillForm() {
   document.getElementById("editSkillId").value = "";
   document.getElementById("skillNameInput").value = "";
-  document.getElementById("skillCategoryInput").value = "Общее";
+  document.getElementById("skillCategoryInput").value = tr("General");
   document.getElementById("skillDescInput").value = "";
   document.getElementById("skillInstructionsInput").value = "";
   document.getElementById("skillImportPathInput").value = "";
-  document.getElementById("skillFormTitle").textContent = "+ Добавить новый скилл";
+  document.getElementById("skillFormTitle").textContent = tr("+ Add a skill");
   document.getElementById("btnCancelSkillEdit").style.display = "none";
 }
 
 async function saveSkillForm() {
   const editId = document.getElementById("editSkillId").value;
-  const name = document.getElementById("skillNameInput").value.trim();
-  const category = document.getElementById("skillCategoryInput").value.trim() || "Общее";
-  const description = document.getElementById("skillDescInput").value.trim();
-  const instructions = document.getElementById("skillInstructionsInput").value.trim();
+  let name = document.getElementById("skillNameInput").value.trim();
+  let category = document.getElementById("skillCategoryInput").value.trim() || tr("General");
+  let description = document.getElementById("skillDescInput").value.trim();
+  let instructions = document.getElementById("skillInstructionsInput").value.trim();
+  const rawSkill = state.skills.find((s) => s.id === editId);
+  if (rawSkill) {
+    const view = viewSkill(rawSkill);
+    if (name === view.name) name = rawSkill.name;
+    if (category === (view.category || "")) category = rawSkill.category;
+    if (description === (view.description || "")) description = rawSkill.description || "";
+    if (instructions === (view.instructions || "")) instructions = rawSkill.instructions || "";
+  }
 
   if (!name || !instructions) {
-    alert("Заполните название и инструкции скилла.");
+    alert(tr("Enter a skill name and instructions."));
     return;
   }
 
@@ -1224,7 +1294,7 @@ async function saveSkillForm() {
 }
 
 async function removeSkill(skillId) {
-  if (!confirm("Удалить этот скилл?")) return;
+  if (!confirm(tr("Delete this skill?"))) return;
   await api(`/api/skills/${skillId}`, { method: "DELETE" });
   state.skills = state.skills.filter((s) => s.id !== skillId);
   renderSkillsList();
@@ -1235,7 +1305,7 @@ async function importSkillFromFile(event) {
   const file = event.target.files?.[0];
   if (!file) return;
   const text = await file.text();
-  const fallback = file.name.replace(/\.(md|txt)$/i, "") || "Импортированный скилл";
+  const fallback = file.name.replace(/\.(md|txt)$/i, "") || tr("Imported skill");
   try {
     const res = await api("/api/skills/import", {
       method: "POST",
@@ -1245,7 +1315,7 @@ async function importSkillFromFile(event) {
     state.skills.push(...list);
     renderSkillsList();
   } catch (err) {
-    alert("Ошибка импорта скилла: " + err.message);
+    alert(tr("Could not import the skill:") + " " + err.message);
   } finally {
     event.target.value = "";
   }
@@ -1256,13 +1326,13 @@ async function importSkillByPath() {
   const btn = document.getElementById("btnImportSkillUrl");
   const val = inp.value.trim();
   if (!val) {
-    alert("Вставьте ссылку на GitHub (репозиторий, папку или SKILL.md) либо путь к файлу.");
+    alert(tr("Paste a GitHub link (repository, folder, or SKILL.md) or a file path."));
     return;
   }
   const isUrl = /^https?:\/\//i.test(val);
   if (btn) {
     btn.disabled = true;
-    btn.textContent = "Загрузка...";
+    btn.textContent = tr("Loading...");
   }
   try {
     const res = await api("/api/skills/import", {
@@ -1274,14 +1344,14 @@ async function importSkillByPath() {
     inp.value = "";
     renderSkillsList();
     if (list.length > 1) {
-      alert(`Успешно импортировано скиллов: ${list.length}`);
+      alert(tr("Imported skills:") + " " + list.length);
     }
   } catch (err) {
-    alert("Ошибка импорта: " + err.message);
+    alert(tr("Import error:") + " " + err.message);
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "⬇ Импортировать";
+      btn.textContent = tr("⬇ Import");
     }
   }
 }
@@ -1298,13 +1368,14 @@ function renderAgentsList() {
   const wrap = document.getElementById("agentsListContainer");
   wrap.innerHTML = "";
   const hidden = state.agents.filter((a) => !isEngineEnabled(a.engine));
-  state.agents.forEach((a) => {
+  state.agents.forEach((raw) => {
+    const a = viewAgent(raw);
     if (!isEngineEnabled(a.engine)) return;
     const skillNames = (a.skill_ids || [])
-      .map((id) => state.skills.find((s) => s.id === id)?.name)
+      .map((id) => viewSkill(state.skills.find((s) => s.id === id) || { id }).name)
       .filter(Boolean);
-    const dirsInfo = (a.work_dirs || []).length ? `<div style="font-size:11.5px; color:#93c5fd; margin-top:4px;">📁 Папки: ${escapeHtml(a.work_dirs.join(", "))}</div>` : "";
-    const skillsInfo = skillNames.length ? `<div style="font-size:11.5px; color:#6ee7b7; margin-top:4px;">🧩 Скиллы: ${escapeHtml(skillNames.join(", "))}</div>` : "";
+    const dirsInfo = (a.work_dirs || []).length ? `<div style="font-size:11.5px; color:#93c5fd; margin-top:4px;">${tr("Folders:")} ${escapeHtml(a.work_dirs.join(", "))}</div>` : "";
+    const skillsInfo = skillNames.length ? `<div style="font-size:11.5px; color:#6ee7b7; margin-top:4px;">${tr("Skills:")} ${escapeHtml(skillNames.join(", "))}</div>` : "";
 
     const item = document.createElement("div");
     item.style.cssText = "background:var(--bg-surface); border:1px solid var(--border); border-radius:8px; padding:12px;";
@@ -1316,8 +1387,8 @@ function renderAgentsList() {
           <span class="role-badge">${escapeHtml(getRoleLabel(a.role))}</span>
         </div>
         <div class="row-inline">
-          <button class="btn btn-sm" onclick="editAgent('${a.id}')">Изменить</button>
-          <button class="btn btn-sm btn-danger" onclick="removeAgent('${a.id}')">Удалить</button>
+          <button class="btn btn-sm" onclick="editAgent('${a.id}')">${tr("Edit")}</button>
+          <button class="btn btn-sm btn-danger" onclick="removeAgent('${a.id}')">${tr("Delete")}</button>
         </div>
       </div>
       <div style="font-size:12px; color:var(--text-muted); white-space:pre-wrap;">${escapeHtml(a.system_prompt)}</div>
@@ -1329,7 +1400,7 @@ function renderAgentsList() {
   if (hidden.length) {
     const note = document.createElement("div");
     note.className = "setup-note";
-    note.textContent = `Скрыто профилей выключенных моделей: ${hidden.length}. Они вернутся, если включить модель в настройках.`;
+    note.textContent = tr("Hidden profiles for turned-off models: {count}. They come back when you turn the model on in Settings.").replace("{count}", hidden.length);
     wrap.appendChild(note);
   }
 }
@@ -1361,8 +1432,9 @@ function addAgentFormWorkDir() {
 }
 
 function editAgent(agentId) {
-  const a = getAgentById(agentId);
-  if (!a) return;
+  const raw = getAgentById(agentId);
+  if (!raw) return;
+  const a = viewAgent(raw);
   document.getElementById("editAgentId").value = a.id;
   document.getElementById("newAgentName").value = a.name;
   document.getElementById("newAgentEngine").value = a.engine;
@@ -1372,7 +1444,7 @@ function editAgent(agentId) {
   document.getElementById("newAgentPrompt").value = a.system_prompt || "";
   state.agentFormSkillIds = [...(a.skill_ids || [])];
   state.agentFormWorkDirs = [...(a.work_dirs || [])];
-  document.getElementById("agentFormTitle").textContent = `✎ Редактирование агента: ${a.name}`;
+  document.getElementById("agentFormTitle").textContent = tr("Editing agent:") + " " + a.name;
   document.getElementById("btnCancelAgentEdit").style.display = "inline-flex";
   renderAgentFormExtras();
   document.getElementById("agentEditorBox").scrollIntoView({ behavior: "smooth" });
@@ -1390,19 +1462,25 @@ function resetAgentForm() {
   document.getElementById("agentFormDirInput").value = "";
   state.agentFormSkillIds = [];
   state.agentFormWorkDirs = [];
-  document.getElementById("agentFormTitle").textContent = "+ Создать нового специализированного агента";
+  document.getElementById("agentFormTitle").textContent = tr("+ Create a specialist agent");
   document.getElementById("btnCancelAgentEdit").style.display = "none";
   renderAgentFormExtras();
 }
 
 async function saveAgentForm() {
   const editId = document.getElementById("editAgentId").value;
-  const name = document.getElementById("newAgentName").value.trim();
+  let name = document.getElementById("newAgentName").value.trim();
   const engine = document.getElementById("newAgentEngine").value;
   const role = document.getElementById("newAgentRole").value;
   const model = document.getElementById("newAgentModel").value.trim();
   const permission_mode = document.getElementById("newAgentPerm").value;
-  const system_prompt = document.getElementById("newAgentPrompt").value.trim();
+  let system_prompt = document.getElementById("newAgentPrompt").value.trim();
+  const rawAgent = state.agents.find((a) => a.id === editId);
+  if (rawAgent) {
+    const view = viewAgent(rawAgent);
+    if (name === view.name) name = rawAgent.name;
+    if (system_prompt === (view.system_prompt || "")) system_prompt = rawAgent.system_prompt || "";
+  }
 
   const pendingDir = document.getElementById("agentFormDirInput").value.trim();
   if (pendingDir && !state.agentFormWorkDirs.includes(pendingDir)) {
@@ -1410,7 +1488,7 @@ async function saveAgentForm() {
   }
 
   if (!name) {
-    alert("Введите имя агента.");
+    alert(tr("Enter an agent name."));
     return;
   }
 
@@ -1448,7 +1526,7 @@ async function saveAgentForm() {
 }
 
 async function removeAgent(agentId) {
-  if (!confirm("Удалить профиль этого агента?")) return;
+  if (!confirm(tr("Delete this agent profile?"))) return;
   await api(`/api/agents/${agentId}`, { method: "DELETE" });
   state.agents = state.agents.filter((a) => a.id !== agentId);
   populateAgentDropdowns();
@@ -1468,6 +1546,8 @@ async function openSettingsModal() {
   document.getElementById("setCursorBin").value = s.cursor_agent_bin || "";
   document.getElementById("setClaudeBin").value = s.claude_bin || "";
   document.getElementById("setCodexBin").value = s.codex_bin || "";
+  const langSelect = document.getElementById("setUiLanguage");
+  if (langSelect) langSelect.value = document.documentElement.dataset.langChoice || "auto";
 
   document.getElementById("settingsModal").classList.add("open");
   refreshDiagnostics();
@@ -1513,10 +1593,10 @@ function applyRemoteAccessUi(info) {
   const zone = document.getElementById("tunnelActiveZone");
 
   if (t.running && t.auth_url) {
-    badge.textContent = `● Онлайн (${t.provider})`;
+    badge.textContent = tr("● Online") + ` (${t.provider})`;
     badge.style.background = "rgba(16, 185, 129, 0.2)";
     badge.style.color = "#6ee7b7";
-    btn.textContent = "■ Выключить";
+    btn.textContent = tr("■ Turn off");
     btn.className = "btn btn-danger";
     zone.style.display = "flex";
     document.getElementById("tunnelQrBox").innerHTML = t.qr_svg || "";
@@ -1524,10 +1604,10 @@ function applyRemoteAccessUi(info) {
     tLink.href = t.auth_url;
     tLink.textContent = t.public_url;
   } else {
-    badge.textContent = t.running ? "Подключение..." : "Выключен";
+    badge.textContent = t.running ? tr("Connecting...") : tr("Off");
     badge.style.background = "rgba(148, 163, 184, 0.15)";
     badge.style.color = "var(--text-muted)";
-    btn.textContent = "🌐 Включить";
+    btn.textContent = tr("🌐 Turn on");
     btn.className = "btn btn-primary";
     zone.style.display = "none";
   }
@@ -1548,7 +1628,7 @@ async function toggleInternetTunnel() {
   const isRunning = remoteAccessData?.tunnel?.running;
   const provider = document.getElementById("tunnelProviderSelect").value;
   btn.disabled = true;
-  btn.textContent = isRunning ? "Остановка..." : "Запуск (~5 сек)...";
+  btn.textContent = isRunning ? tr("Stopping...") : tr("Starting (~5s)...");
   try {
     const info = isRunning
       ? await api("/api/tunnel/stop", { method: "POST" })
@@ -1561,14 +1641,14 @@ async function toggleInternetTunnel() {
       alert(info.tunnel.error);
     }
   } catch (err) {
-    alert("Ошибка туннеля: " + err.message);
+    alert(tr("Tunnel error:") + " " + err.message);
   } finally {
     btn.disabled = false;
   }
 }
 
 async function rotateAccessToken() {
-  if (!confirm("Сгенерировать новый секретный ключ? Старый интернет QR-код перестанет действовать.")) return;
+  if (!confirm(tr("Generate a new secret key? The old Internet QR code will stop working."))) return;
   const info = await api("/api/remote-access/rotate-token", { method: "POST" });
   applyRemoteAccessUi(info);
 }
@@ -1603,7 +1683,7 @@ async function openExternal(action) {
       body: JSON.stringify({ action }),
     });
   } catch (err) {
-    alert("Не удалось запустить: " + err.message);
+    alert(tr("Could not open:") + " " + err.message);
   }
 }
 
@@ -1640,8 +1720,8 @@ function renderSetupForm(diag) {
     label.innerHTML = `
       <input type="checkbox" name="setupEngine" value="${escapeHtml(engine.id)}" ${checked ? "checked" : ""} />
       <span>
-        <b>${escapeHtml(engine.label)}</b>
-        <small>${escapeHtml(engine.hint || "")} ${available ? "На этом компьютере найден." : "На этом компьютере пока не найден — можно включить заранее."}</small>
+        <b>${escapeHtml(tr(engine.label))}</b>
+        <small>${escapeHtml(tr(engine.hint || ""))} ${available ? tr("Found on this computer.") : tr("Not found on this computer yet. You can turn it on in advance.")}</small>
       </span>
     `;
     label.querySelector("input").addEventListener("change", () => renderSetupQwenModels(diag));
@@ -1659,12 +1739,12 @@ function renderSetupQwenModels(diag) {
   }
   const models = (diag.qwen && diag.qwen.models) || [];
   if (!models.length) {
-    box.innerHTML = `<p class="setup-note">Локальный сервер не ответил. Qwen можно включить сейчас, а имя модели указать в настройках, когда сервер запустится.</p>`;
+    box.innerHTML = `<p class="setup-note">${tr("The local server did not answer. You can turn Qwen on now and set the model name in Settings when the server is up.")}</p>`;
     return;
   }
   const saved = new Set(state.bootstrapSettings.enabled_qwen_models || []);
   const useSaved = state.bootstrapSettings.setup_complete && saved.size > 0;
-  box.innerHTML = `<p class="setup-note">Отметьте локальные модели. Первая отмеченная станет моделью по умолчанию.</p>`;
+  box.innerHTML = `<p class="setup-note">${tr("Pick the local models. The first checked model becomes the default.")}</p>`;
   models.forEach((name) => {
     const checked = useSaved ? saved.has(name) : true;
     const label = document.createElement("label");
@@ -1680,7 +1760,7 @@ function renderSetupQwenModels(diag) {
 async function saveSetupChoice() {
   const engines = [...document.querySelectorAll('input[name="setupEngine"]:checked')].map((el) => el.value);
   if (!engines.length) {
-    alert("Выберите хотя бы одну модель.");
+    alert(tr("Pick at least one model."));
     return;
   }
   const qwenModels = [...document.querySelectorAll('input[name="setupQwenModel"]:checked')].map((el) => el.value);

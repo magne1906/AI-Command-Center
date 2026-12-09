@@ -7,6 +7,7 @@ from urllib.parse import unquote, urlparse
 import httpx
 
 from .database import parse_skill_markdown
+from .i18n import tr
 
 GITHUB_BLOB_RE = re.compile(r"^/([^/]+)/([^/]+)/blob/([^/]+)/(.+)$")
 GITHUB_TREE_RE = re.compile(r"^/([^/]+)/([^/]+)/tree/([^/]+)(?:/(.*))?$")
@@ -21,7 +22,7 @@ def parse_github_url(url: str) -> dict[str, str]:
     """
     parsed = urlparse(url.strip())
     if parsed.scheme not in ("http", "https"):
-        raise ValueError("Ссылка должна начинаться с http:// или https://")
+        raise ValueError(tr("The link must start with http:// or https://"))
 
     host = parsed.netloc.lower()
     path = unquote(parsed.path)
@@ -55,7 +56,7 @@ def parse_github_url(url: str) -> dict[str, str]:
 
     # Direct raw.githubusercontent.com / gist / arbitrary markdown URL
     parts = [p for p in path.split("/") if p]
-    fallback = "Импортированный скилл"
+    fallback = "Imported skill"
     if parts:
         if len(parts) >= 2 and parts[-1].upper() == "SKILL.MD":
             fallback = parts[-2]
@@ -136,7 +137,7 @@ async def fetch_skills_from_url(url: str, max_skills: int = 30) -> list[dict[str
                         candidate_files.append(entry["path"])
 
         if not candidate_files:
-            raise ValueError("В указанном репозитории или папке GitHub не найдено файлов SKILL.md (или .md).")
+            raise ValueError(tr("No SKILL.md (or .md) files were found in that GitHub repository or folder."))
 
         results: list[dict[str, str]] = []
         for fpath in candidate_files:
@@ -152,10 +153,10 @@ async def fetch_skills_from_url(url: str, max_skills: int = 30) -> list[dict[str
             else:
                 fb_name = parts[-1].rsplit(".", 1)[0]
             parsed_skill = parse_skill_markdown(r.text, fallback_name=fb_name)
-            if parsed_skill["category"] == "Импорт":
+            if parsed_skill["category"] == "Imported":
                 parsed_skill["category"] = f"GitHub · {repo}"
             results.append(parsed_skill)
 
         if not results:
-            raise ValueError("Не удалось загрузить содержимое скиллов с GitHub.")
+            raise ValueError(tr("Could not download the skill contents from GitHub."))
         return results

@@ -13,6 +13,7 @@ from typing import Any, Awaitable, Callable, Optional
 import httpx
 
 from ..git_tools import kill_process_tree_windows
+from ..i18n import tr
 
 ApprovalCallback = Callable[[str, str, dict[str, Any]], Awaitable[tuple[bool, str]]]
 EventCallback = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -102,7 +103,7 @@ def build_custom_cli_command(
 ) -> list[str]:
     tokens = [t.strip("\"'") if (t.startswith('"') and t.endswith('"')) else t for t in shlex.split(cli_command.strip(), posix=False)]
     if not tokens:
-        raise ValueError("Не указана команда запуска для кастомного CLI-агента.")
+        raise ValueError(tr("Set a launch command for the custom CLI agent."))
 
     exe = tokens[0]
     resolved_exe = shutil.which(exe) or exe
@@ -215,7 +216,7 @@ def build_custom_cli_command(
 ) -> list[str]:
     tokens = [t.strip("\"'") if (t.startswith('"') and t.endswith('"')) else t for t in shlex.split(cli_command.strip(), posix=False)]
     if not tokens:
-        raise ValueError("Не указана команда запуска для кастомного CLI-агента.")
+        raise ValueError(tr("Set a launch command for the custom CLI agent."))
 
     exe = tokens[0]
     resolved_exe = shutil.which(exe) or exe
@@ -362,11 +363,11 @@ async def run_antigravity_via_ls(
         conv = data.get("conversation") or {}
         conv_id = conv.get("id", "")
         if not conv_id:
-            raise RuntimeError("ConversationService не вернул ID созданного диалога.")
+            raise RuntimeError(tr("ConversationService did not return a conversation id."))
 
         await on_event(
             "stream_chunk",
-            {"delta": f"Запущен диалог в Antigravity IDE (`{conv_id}`). Ожидание завершения хода агента...\n"},
+            {"delta": tr("Started a conversation in Antigravity IDE (`{id}`). Waiting for the agent to finish...\n", id=conv_id)},
         )
 
         summary = ""
@@ -385,9 +386,7 @@ async def run_antigravity_via_ls(
                 break
 
         msg = (
-            f"Диалог Antigravity завершил выполнение.\n"
-            f"- **ID диалога**: `{conv_id}`\n"
-            f"- **Краткая сводка**: {summary or 'Выполнено в Antigravity'}"
+            tr("Antigravity conversation finished.\n- **Conversation ID**: `{id}`\n- **Summary**: {summary}", id=conv_id, summary=summary or tr("Done in Antigravity"))
         )
         return msg, conv_id
 
@@ -429,15 +428,15 @@ async def run_cli_engine(
     effective_bin = cli_command.strip() or binary or ""
     if engine == "custom_cli":
         if not effective_bin:
-            raise RuntimeError("Для кастомного CLI-агента укажите команду запуска (например: `aider --yes-always --message {prompt}`).")
+            raise RuntimeError(tr("Set a launch command for the custom CLI agent (for example: `aider --yes-always --message {prompt}`)."))
     elif not effective_bin:
         missing_labels = {
-            "antigravity": "Не найден CLI `agy` (Antigravity CLI). Укажите путь в Настройках или у агента.",
-            "cursor": "Не найден CLI `cursor-agent` / `cursor`. Укажите путь в Настройках или у агента.",
-            "claude": "Не найден `claude` (Claude Code CLI). Установите его или укажите путь к бинарнику у агента.",
-            "codex": "Не найден `codex` (OpenAI Codex CLI). Установите его или укажите путь к бинарнику у агента.",
+            "antigravity": tr("The `agy` CLI was not found. Set the path in Settings or on the agent."),
+            "cursor": tr("The `cursor-agent` / `cursor` CLI was not found. Set the path in Settings or on the agent."),
+            "claude": tr("`claude` (Claude Code) was not found. Install it or set the binary path on the agent."),
+            "codex": tr("`codex` (OpenAI Codex CLI) was not found. Install it or set the binary path on the agent."),
         }
-        raise RuntimeError(missing_labels.get(engine, f"Не найден CLI для движка {engine}."))
+        raise RuntimeError(missing_labels.get(engine, tr("No CLI was found for engine {engine}.", engine=engine)))
 
     def _make_cmd(p_text: str, p_mode: str) -> list[str]:
         if engine == "antigravity":
@@ -456,7 +455,7 @@ async def run_cli_engine(
         dirs_label = ", ".join(effective_dirs)
         approved, note = await request_approval(
             f"{engine}_cli_exec",
-            f"Разрешить запуск {engine.upper()} CLI в [{dirs_label}]?",
+            tr("Allow {engine} CLI to run in [{folders}]?", engine=engine.upper(), folders=dirs_label),
             {
                 "command": " ".join(preview_cmd),
                 "cwd": primary_cwd,
@@ -465,18 +464,18 @@ async def run_cli_engine(
             },
         )
         if not approved:
-            return (f"Запуск {engine} отклонён пользователем. Комментарий: {note or 'без комментария'}", session_id)
+            return (tr("The user rejected the {engine} run. Note: {note}", engine=engine, note=note or tr("no comment")), session_id)
         effective_mode = "full_auto"
 
     if permission_mode == "read_only":
         prompt = (
-            "[РЕЖИМ ТОЛЬКО ЧТЕНИЕ: НЕ ИЗМЕНЯЙ ФАЙЛЫ И НЕ УДАЛЯЙ ДАННЫЕ. ТОЛЬКО АНАЛИЗИРУЙ И СОСТАВЬ ПЛАН/ОТЧЁТ.]\n\n"
+            tr("[READ ONLY: do not change files and do not delete data. Only analyze and write a plan or a report.]") + "\n\n"
             + prompt
         )
 
     cmd = _make_cmd(prompt, effective_mode)
 
-    await on_event("status", {"detail": f"Запуск {Path(cmd[0]).name} в {primary_cwd}..."})
+    await on_event("status", {"detail": tr("Starting {program} in {folder}...", program=Path(cmd[0]).name, folder=primary_cwd)})
     rc, output, new_session = await _run_streaming_subprocess(
         cmd=cmd,
         cwd=primary_cwd,
@@ -486,7 +485,7 @@ async def run_cli_engine(
 
     final_session = new_session or session_id
     if rc != 0 and not output:
-        raise RuntimeError(f"Процесс {Path(binary).name} завершился с кодом {rc}.")
+        raise RuntimeError(tr("Process {program} exited with code {code}.", program=Path(binary).name, code=rc))
     if rc != 0:
-        output += f"\n\n*(Код завершения процесса: {rc})*"
-    return (output or "Выполнение CLI завершено.", final_session)
+        output += "\n\n*" + tr("Process exit code: {code}", code=rc) + "*"
+    return (output or tr("CLI run finished."), final_session)

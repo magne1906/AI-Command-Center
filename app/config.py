@@ -123,17 +123,17 @@ INSTALL_ENGINES: list[dict[str, str]] = [
     {
         "id": "antigravity",
         "label": "Antigravity",
-        "hint": "CLI agy. Архитектор и разработчик.",
+        "hint": "agy CLI. Architect and developer.",
     },
     {
         "id": "cursor",
         "label": "Cursor",
-        "hint": "cursor-agent и открытие проекта в IDE.",
+        "hint": "cursor-agent, and opening the project in the IDE.",
     },
     {
         "id": "qwen",
-        "label": "Qwen, локально",
-        "hint": "PolyStrata, LM Studio или Ollama. Если сервер уже запущен, ниже можно отметить конкретные модели.",
+        "label": "Qwen, local",
+        "hint": "PolyStrata, LM Studio, or Ollama. If the server is already running, you can pick models below.",
     },
     {
         "id": "claude",
