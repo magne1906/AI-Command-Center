@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
@@ -116,6 +117,64 @@ def get_lan_ips() -> list[str]:
         pass
 
     return sorted(ips)
+
+
+INSTALL_ENGINES: list[dict[str, str]] = [
+    {
+        "id": "antigravity",
+        "label": "Antigravity",
+        "hint": "CLI agy. Архитектор и разработчик.",
+    },
+    {
+        "id": "cursor",
+        "label": "Cursor",
+        "hint": "cursor-agent и открытие проекта в IDE.",
+    },
+    {
+        "id": "qwen",
+        "label": "Qwen, локально",
+        "hint": "PolyStrata, LM Studio или Ollama. Если сервер уже запущен, ниже можно отметить конкретные модели.",
+    },
+    {
+        "id": "claude",
+        "label": "Claude Code",
+        "hint": "CLI claude.",
+    },
+    {
+        "id": "codex",
+        "label": "Codex",
+        "hint": "CLI codex.",
+    },
+]
+
+
+def _json_str_list(raw: str) -> list[str]:
+    if not raw or not raw.strip():
+        return []
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [str(item).strip() for item in parsed if str(item).strip()]
+
+
+def read_install_choice(stored: dict[str, str]) -> dict[str, Any]:
+    """Engines the board may show. Before the first choice, every known engine stays available."""
+    known = [item["id"] for item in INSTALL_ENGINES]
+    done = stored.get("setup_complete") == "1"
+    engines = [item for item in _json_str_list(stored.get("enabled_engines", "")) if item in known]
+    models = _json_str_list(stored.get("enabled_qwen_models", ""))
+    if not done or not engines:
+        engines = known
+        if not done:
+            models = []
+    return {
+        "setup_complete": done,
+        "enabled_engines": engines,
+        "enabled_qwen_models": models,
+    }
 
 
 @dataclass

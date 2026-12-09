@@ -6,7 +6,7 @@
   <title>AI Command Center · Windows</title>
   <link rel="icon" href="/favicon.ico" />
   <link rel="manifest" href="/static/manifest.webmanifest" />
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <div class="mobile-sidebar-backdrop" id="mobileSidebarBackdrop" onclick="toggleMobileSidebar(false)"></div>
@@ -34,29 +34,7 @@
           <span>Движки агентов</span>
           <button class="btn btn-sm btn-ghost" onclick="refreshDiagnostics()" title="Обновить статус">↻</button>
         </div>
-        <div class="engines-box">
-          <div class="engine-row">
-            <div class="engine-status-left">
-              <span class="status-dot" id="dotAgy"></span>
-              <span>Antigravity</span>
-            </div>
-            <span class="engine-meta" id="metaAgy">проверка...</span>
-          </div>
-          <div class="engine-row">
-            <div class="engine-status-left">
-              <span class="status-dot" id="dotCursor"></span>
-              <span>Cursor CLI</span>
-            </div>
-            <span class="engine-meta" id="metaCursor">проверка...</span>
-          </div>
-          <div class="engine-row">
-            <div class="engine-status-left">
-              <span class="status-dot" id="dotQwen"></span>
-              <span>Qwen (Local)</span>
-            </div>
-            <span class="engine-meta" id="metaQwen">проверка...</span>
-          </div>
-        </div>
+        <div class="engines-box" id="engineStatusList"></div>
       </div>
 
       <div class="sidebar-nav">
@@ -87,12 +65,7 @@
       </header>
 
       <div class="filter-bar">
-        <div class="filter-pills" id="engineFilters">
-          <span class="pill active" data-engine="all" onclick="setEngineFilter('all')">Все агенты</span>
-          <span class="pill" data-engine="antigravity" onclick="setEngineFilter('antigravity')">✦ Antigravity</span>
-          <span class="pill" data-engine="cursor" onclick="setEngineFilter('cursor')">⌘ Cursor</span>
-          <span class="pill" data-engine="qwen" onclick="setEngineFilter('qwen')">◈ Qwen (Local)</span>
-        </div>
+        <div class="filter-pills" id="engineFilters"></div>
         <div style="font-size: 12px; color: var(--text-muted);" id="wsIndicator">● Онлайн</div>
       </div>
 
@@ -422,11 +395,7 @@
             </div>
             <div class="form-group" style="width: 175px;">
               <label>Движок</label>
-              <select id="newAgentEngine">
-                <option value="qwen">Qwen (PolyStrata / Local)</option>
-                <option value="antigravity">Antigravity</option>
-                <option value="cursor">Cursor</option>
-              </select>
+              <select id="newAgentEngine"></select>
             </div>
             <div class="form-group" style="width: 195px;">
               <label>Специализация / Роль</label>
@@ -565,6 +534,15 @@
           <label>Путь к Cursor Agent CLI (`cursor-agent` / `cursor`)</label>
           <input type="text" id="setCursorBin" placeholder="Автоопределение (cursor-agent.cmd)" />
         </div>
+        <div class="form-group">
+          <label>Путь к Claude Code (`claude`)</label>
+          <input type="text" id="setClaudeBin" placeholder="Автоопределение (claude.exe)" />
+        </div>
+        <div class="form-group">
+          <label>Путь к Codex CLI (`codex`)</label>
+          <input type="text" id="setCodexBin" placeholder="Автоопределение (codex.exe)" />
+        </div>
+        <button class="btn" type="button" onclick="openSetupWizard(false)">Изменить набор моделей</button>
       </div>
       <div class="modal-footer">
         <button class="btn" onclick="closeModal('settingsModal')">Отмена</button>
@@ -596,6 +574,23 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=6"></script>
+  <div class="modal-backdrop" id="setupModal">
+    <div class="modal">
+      <div class="modal-header">
+        <span>Какие модели использовать</span>
+      </div>
+      <div class="modal-body">
+        <p class="setup-note">Отметьте движки для этой доски. Снятые скроются из фильтров и списка агентов, но их карточки и профили останутся. Набор можно поменять позже в настройках.</p>
+        <div id="setupEngineList"></div>
+        <div id="setupQwenModels"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn" id="setupCancelBtn" type="button" onclick="closeModal('setupModal')">Отмена</button>
+        <button class="btn btn-primary" type="button" onclick="saveSetupChoice()">Продолжить</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=9"></script>
 </body>
 </html>

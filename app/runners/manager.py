@@ -15,6 +15,7 @@ from ..config import (
     detect_codex_binary,
     detect_cursor_agent_binary,
     detect_cursor_ide_binary,
+    read_install_choice,
 )
 from ..database import Database
 from ..git_tools import kill_process_tree_windows
@@ -311,6 +312,11 @@ class RunManager:
             try:
                 perm_mode = task.get("permission_mode") or agent.get("permission_mode") or "ask_approval"
                 engine = agent["engine"]
+                choice = read_install_choice(self.db.get_settings_dict())
+                if choice["setup_complete"] and engine not in choice["enabled_engines"]:
+                    raise RuntimeError(
+                        "Эта модель выключена в установке. Включите её через «Изменить набор моделей»."
+                    )
                 new_session_id = task.get("external_session_id", "")
                 msg_meta: dict[str, Any] = {}
 
@@ -332,8 +338,13 @@ class RunManager:
                     )
                     if executed_tools:
                         msg_meta["tools"] = executed_tools
-                elif engine in ("antigravity", "cursor"):
-                    binary = self.settings.agy_bin if engine == "antigravity" else self.settings.cursor_agent_bin
+                elif engine in ("antigravity", "cursor", "claude", "codex"):
+                    binary = {
+                        "antigravity": self.settings.agy_bin,
+                        "cursor": self.settings.cursor_agent_bin,
+                        "claude": self.settings.claude_bin,
+                        "codex": self.settings.codex_bin,
+                    }[engine]
                     full_prompt = self._build_cli_prompt(task, agent, prompt, work_dirs, skills_block)
                     reply_text, new_session_id = await run_cli_engine(
                         engine=engine,

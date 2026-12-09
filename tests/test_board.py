@@ -68,10 +68,13 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
         for style_name in ("Лента", "Репортаж", "Разбор", "Колонка", "Инструкция", "Пост"):
             self.assertIn(style_name, editorial["instructions"])
         self.assertIn("Стиль:", editorial["instructions"])
+        self.assertIn("Какие модели использовать", r_ui.text)
         self.assertIn("Графика", r_ui.text)
         self.assertIn("Редактура", r_ui.text)
         engines = {a["engine"] for a in boot["agents"]}
-        self.assertEqual(engines, {"antigravity", "cursor", "qwen"})
+        self.assertTrue({"antigravity", "cursor", "qwen", "claude", "codex"}.issubset(engines))
+        self.assertFalse(boot["settings"]["setup_complete"])
+        self.assertGreaterEqual(len(boot["engine_catalog"]), 5)
 
         # Create & import skills
         r_sk = await self.client.post(
@@ -234,6 +237,36 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
         gh_repo = parse_github_url("https://github.com/anthropics/skills")
         self.assertEqual(gh_repo["kind"], "gh_repo")
         self.assertEqual(gh_repo["repo"], "skills")
+
+    async def test_setup_chooses_engines(self) -> None:
+        empty = await self.client.post("/api/setup", json={"engines": [], "qwen_models": []})
+        self.assertEqual(empty.status_code, 400)
+
+        saved = await self.client.post(
+            "/api/setup",
+            json={"engines": ["codex", "cursor", "nope"], "qwen_models": ["should-ignore"]},
+        )
+        self.assertEqual(saved.status_code, 200)
+        body = saved.json()
+        self.assertEqual(body["enabled_engines"], ["cursor", "codex"])
+        self.assertEqual(body["enabled_qwen_models"], [])
+
+        boot = (await self.client.get("/api/bootstrap")).json()
+        self.assertTrue(boot["settings"]["setup_complete"])
+        self.assertEqual(boot["settings"]["enabled_engines"], ["cursor", "codex"])
+
+        denied = await self.client.post(
+            "/api/agents",
+            json={"name": "Лишняя Qwen", "engine": "qwen", "system_prompt": "нет"},
+        )
+        self.assertEqual(denied.status_code, 400)
+
+        created = await self.client.post(
+            "/api/agents",
+            json={"name": "Ещё Codex", "engine": "codex", "system_prompt": "да"},
+        )
+        self.assertEqual(created.status_code, 200)
+        self.assertEqual(created.json()["engine"], "codex")
 
 
 if __name__ == "__main__":

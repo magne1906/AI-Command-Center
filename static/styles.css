@@ -847,6 +847,42 @@ select:focus {
   display: flex;
 }
 
+#setupModal {
+  z-index: 400;
+}
+
+.setup-note {
+  margin: 0 0 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.setup-choice {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+
+.setup-choice b {
+  display: block;
+  font-size: 13.5px;
+}
+
+.setup-choice small {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
 .modal {
   background: var(--bg-sidebar);
   border: 1px solid var(--border-light);

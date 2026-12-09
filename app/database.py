@@ -336,6 +336,36 @@ DEFAULT_AGENTS: list[dict[str, Any]] = [
             "так и напрямую улучшить HTML/CSS/компоненты интерфейса в проекте."
         ),
     },
+    {
+        "id": "claude-dev",
+        "name": "Claude Code · Разработчик",
+        "engine": "claude",
+        "role": "developer",
+        "avatar_color": "#d97706",
+        "icon": "sparkles",
+        "model": "",
+        "permission_mode": "ask_approval",
+        "skill_ids": ["skill-clean-code"],
+        "system_prompt": (
+            "Ты — разработчик в Claude Code. Внеси правки в файлы проекта, соблюдай текущую архитектуру "
+            "и коротко опиши, что изменилось."
+        ),
+    },
+    {
+        "id": "codex-dev",
+        "name": "Codex · Разработчик",
+        "engine": "codex",
+        "role": "developer",
+        "avatar_color": "#14b8a6",
+        "icon": "terminal",
+        "model": "",
+        "permission_mode": "ask_approval",
+        "skill_ids": ["skill-clean-code"],
+        "system_prompt": (
+            "Ты — разработчик в Codex CLI. Реализуй задачу в рабочей папке, не трогай лишние файлы "
+            "и проверь, что правка собирается или хотя бы синтаксически цела."
+        ),
+    },
 ]
 
 

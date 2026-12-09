@@ -30,8 +30,10 @@ const state = {
   liveStreams: {},
   diagnostics: null,
   bootstrapSettings: {},
+  engineCatalog: [],
   lanUrls: [],
   ws: null,
+  setupLocked: false,
 
   // Draft UI states for modals
   newTaskWorkDirs: [],
@@ -101,6 +103,7 @@ async function initApp() {
   state.agents = data.agents || [];
   state.skills = data.skills || [];
   state.bootstrapSettings = data.settings || {};
+  state.engineCatalog = data.engine_catalog || [];
   state.lanUrls = data.lan_urls || [];
 
   if (!state.activeProjectId || !state.projects.some((p) => p.id === state.activeProjectId)) {
@@ -108,10 +111,14 @@ async function initApp() {
   }
 
   renderProjects();
+  renderEngineChrome();
   populateAgentDropdowns();
   await loadTasks();
   refreshDiagnostics();
   connectWebSocket();
+  if (!state.bootstrapSettings.setup_complete) {
+    await openSetupWizard(true);
+  }
 
   document.getElementById("composerInput").addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
@@ -123,7 +130,10 @@ async function initApp() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       closeTaskDrawer();
-      document.querySelectorAll(".modal-backdrop.open").forEach((m) => m.classList.remove("open"));
+      document.querySelectorAll(".modal-backdrop.open").forEach((m) => {
+        if (m.id === "setupModal" && state.setupLocked) return;
+        m.classList.remove("open");
+      });
     }
   });
 }
@@ -228,42 +238,140 @@ function handleWsEvent(type, data) {
   }
 }
 
+const FALLBACK_ENGINE_CATALOG = [
+  { id: "antigravity", label: "Antigravity", hint: "CLI agy. Архитектор и разработчик." },
+  { id: "cursor", label: "Cursor", hint: "cursor-agent и открытие проекта в IDE." },
+  { id: "qwen", label: "Qwen, локально", hint: "PolyStrata, LM Studio или Ollama. Если сервер уже запущен, ниже можно отметить конкретные модели." },
+  { id: "claude", label: "Claude Code", hint: "CLI claude." },
+  { id: "codex", label: "Codex", hint: "CLI codex." },
+];
+
+function activeEngineCatalog() {
+  return state.engineCatalog && state.engineCatalog.length ? state.engineCatalog : FALLBACK_ENGINE_CATALOG;
+}
+
+const ENGINE_MARK = {
+  antigravity: "✦",
+  cursor: "⌘",
+  qwen: "◈",
+  claude: "✱",
+  codex: "◎",
+};
+
+function isEngineEnabled(engineId) {
+  if (!state.bootstrapSettings.setup_complete) return true;
+  return (state.bootstrapSettings.enabled_engines || []).includes(engineId);
+}
+
+function engineStatusText(engineId, diag) {
+  const row = (diag && diag[engineId]) || {};
+  if (engineId === "antigravity") {
+    return row.available ? (row.ls_connected ? "LS + CLI" : "agy готов") : "не найден";
+  }
+  if (engineId === "qwen") {
+    return row.available ? row.recommended || "онлайн" : "сервер выкл.";
+  }
+  return row.available ? "CLI готов" : "не найден";
+}
+
+function renderEngineChrome() {
+  const catalog = activeEngineCatalog();
+  const list = document.getElementById("engineStatusList");
+  if (list) {
+    list.innerHTML = "";
+    catalog.forEach((engine) => {
+      if (!isEngineEnabled(engine.id)) return;
+      const row = document.createElement("div");
+      row.className = "engine-row";
+      row.innerHTML = `
+        <div class="engine-status-left">
+          <span class="status-dot" id="dot-${engine.id}"></span>
+          <span>${escapeHtml(engine.label)}</span>
+        </div>
+        <span class="engine-meta" id="meta-${engine.id}">проверка...</span>
+      `;
+      list.appendChild(row);
+    });
+  }
+
+  const pills = document.getElementById("engineFilters");
+  if (pills) {
+    const current = state.engineFilter || "all";
+    pills.innerHTML = "";
+    const addPill = (id, label) => {
+      const span = document.createElement("span");
+      span.className = "pill" + (current === id ? " active" : "");
+      span.dataset.engine = id;
+      span.textContent = label;
+      span.onclick = () => setEngineFilter(id);
+      pills.appendChild(span);
+    };
+    addPill("all", "Все агенты");
+    catalog.forEach((engine) => {
+      if (!isEngineEnabled(engine.id)) return;
+      const mark = ENGINE_MARK[engine.id] || "•";
+      addPill(engine.id, `${mark} ${engine.label}`);
+    });
+    if (current !== "all" && !isEngineEnabled(current)) {
+      setEngineFilter("all");
+    }
+  }
+
+  const sel = document.getElementById("newAgentEngine");
+  if (sel) {
+    const prev = sel.value;
+    sel.innerHTML = "";
+    catalog.forEach((engine) => {
+      if (!isEngineEnabled(engine.id) && engine.id !== prev) return;
+      const opt = document.createElement("option");
+      opt.value = engine.id;
+      opt.textContent = engine.label;
+      sel.appendChild(opt);
+    });
+    if (prev && [...sel.options].some((opt) => opt.value === prev)) sel.value = prev;
+    else if (!sel.value && sel.options.length) sel.selectedIndex = 0;
+  }
+
+  if (state.diagnostics) applyEngineDiagnostics(state.diagnostics);
+}
+
+function applyEngineDiagnostics(d) {
+  activeEngineCatalog().forEach((engine) => {
+    const dot = document.getElementById(`dot-${engine.id}`);
+    const meta = document.getElementById(`meta-${engine.id}`);
+    if (!dot || !meta) return;
+    const row = d[engine.id] || {};
+    const label = engineStatusText(engine.id, d);
+    dot.className = "status-dot " + (row.available ? "online" : "offline");
+    meta.textContent = label;
+    meta.title = label;
+  });
+
+  const sel = document.getElementById("detectedQwenModels");
+  if (!sel) return;
+  const allowed = state.bootstrapSettings.enabled_qwen_models || [];
+  const models = (d.qwen?.models || []).filter((name) => !allowed.length || allowed.includes(name));
+  sel.innerHTML = `<option value="">Выбрать с сервера...</option>`;
+  models.forEach((name) => {
+    const opt = document.createElement("option");
+    opt.value = name;
+    opt.textContent = name;
+    sel.appendChild(opt);
+  });
+}
+
 async function refreshDiagnostics() {
   try {
     const d = await api("/api/diagnostics");
     state.diagnostics = d;
-
-    const setRow = (dotId, metaId, ok, label) => {
-      const dot = document.getElementById(dotId);
-      const meta = document.getElementById(metaId);
-      dot.className = "status-dot " + (ok ? "online" : "offline");
-      meta.textContent = label;
-      meta.title = label;
-    };
-
-    setRow(
-      "dotAgy",
-      "metaAgy",
-      d.antigravity.available,
-      d.antigravity.available ? (d.antigravity.ls_connected ? "LS + CLI" : "agy готов") : "не найден"
-    );
-    setRow("dotCursor", "metaCursor", d.cursor.available, d.cursor.available ? "CLI готов" : "не найден");
-    setRow(
-      "dotQwen",
-      "metaQwen",
-      d.qwen.available,
-      d.qwen.available ? d.qwen.recommended || "онлайн" : "сервер выкл."
-    );
-
-    const sel = document.getElementById("detectedQwenModels");
-    sel.innerHTML = `<option value="">Выбрать с сервера...</option>`;
-    (d.qwen.models || []).forEach((m) => {
-      const opt = document.createElement("option");
-      opt.value = m;
-      opt.textContent = m;
-      sel.appendChild(opt);
-    });
+    applyEngineDiagnostics(d);
   } catch (_) {}
+}
+
+function engineLabel(engineId) {
+  const item = activeEngineCatalog().find((engine) => engine.id === engineId);
+  const mark = ENGINE_MARK[engineId] || "•";
+  return `${mark} ${item ? item.label : engineId}`;
 }
 
 function renderProjects() {
@@ -299,16 +407,17 @@ function populateAgentDropdowns() {
   ids.forEach((id) => {
     const el = document.getElementById(id);
     if (!el) return;
-    const prevVal = el.value;
+    const keepId = id === "drawerAgent" ? el.value : "";
     el.innerHTML = "";
     state.agents.forEach((a) => {
+      if (!isEngineEnabled(a.engine) && a.id !== keepId) return;
       const opt = document.createElement("option");
       opt.value = a.id;
       opt.textContent = `${a.name} [${getRoleLabel(a.role)}]`;
       el.appendChild(opt);
     });
-    if (prevVal && state.agents.some((a) => a.id === prevVal)) {
-      el.value = prevVal;
+    if (keepId && [...el.options].some((opt) => opt.value === keepId)) {
+      el.value = keepId;
     }
   });
 }
@@ -340,8 +449,9 @@ function renderBoard() {
   board.innerHTML = "";
 
   const filtered = state.tasks.filter((t) => {
-    if (state.engineFilter === "all") return true;
     const ag = getAgentById(t.agent_id);
+    if (ag && !isEngineEnabled(ag.engine)) return false;
+    if (state.engineFilter === "all") return true;
     return ag && ag.engine === state.engineFilter;
   });
 
@@ -381,9 +491,8 @@ function renderBoard() {
     const cardsWrap = colEl.querySelector(".col-cards");
     colTasks.forEach((t) => {
       const ag = getAgentById(t.agent_id);
-      const engine = ag ? ag.engine : "qwen";
-      const engineLabel =
-        engine === "antigravity" ? "✦ Antigravity" : engine === "cursor" ? "⌘ Cursor" : "◈ Qwen";
+      const engine = ag ? ag.engine : "";
+      const engineText = engineLabel(engine);
       const isRunning = Boolean(t.active_run_id);
       const needsAppr = t.status === "waiting_approval" || (t.pending_approvals || 0) > 0;
 
@@ -408,7 +517,7 @@ function renderBoard() {
 
       card.innerHTML = `
         <div class="card-top">
-          <span class="engine-tag engine-${engine}">${engineLabel}</span>
+          <span class="engine-tag engine-${engine}">${engineText}</span>
           <span class="priority-tag prio-${t.priority}">${prioLabel}</span>
         </div>
         <div class="card-title">${escapeHtml(t.title)}</div>
@@ -1188,7 +1297,9 @@ function openAgentsModal() {
 function renderAgentsList() {
   const wrap = document.getElementById("agentsListContainer");
   wrap.innerHTML = "";
+  const hidden = state.agents.filter((a) => !isEngineEnabled(a.engine));
   state.agents.forEach((a) => {
+    if (!isEngineEnabled(a.engine)) return;
     const skillNames = (a.skill_ids || [])
       .map((id) => state.skills.find((s) => s.id === id)?.name)
       .filter(Boolean);
@@ -1215,6 +1326,12 @@ function renderAgentsList() {
     `;
     wrap.appendChild(item);
   });
+  if (hidden.length) {
+    const note = document.createElement("div");
+    note.className = "setup-note";
+    note.textContent = `Скрыто профилей выключенных моделей: ${hidden.length}. Они вернутся, если включить модель в настройках.`;
+    wrap.appendChild(note);
+  }
 }
 
 function renderAgentFormExtras() {
@@ -1264,7 +1381,8 @@ function editAgent(agentId) {
 function resetAgentForm() {
   document.getElementById("editAgentId").value = "";
   document.getElementById("newAgentName").value = "";
-  document.getElementById("newAgentEngine").value = "qwen";
+  const fallbackEngine = activeEngineCatalog().find((engine) => isEngineEnabled(engine.id));
+  document.getElementById("newAgentEngine").value = fallbackEngine ? fallbackEngine.id : "qwen";
   document.getElementById("newAgentRole").value = "developer";
   document.getElementById("newAgentModel").value = "";
   document.getElementById("newAgentPerm").value = "ask_approval";
@@ -1348,6 +1466,8 @@ async function openSettingsModal() {
   document.getElementById("setQwenModel").value = s.default_qwen_model || "";
   document.getElementById("setAgyBin").value = s.agy_bin || "";
   document.getElementById("setCursorBin").value = s.cursor_agent_bin || "";
+  document.getElementById("setClaudeBin").value = s.claude_bin || "";
+  document.getElementById("setCodexBin").value = s.codex_bin || "";
 
   document.getElementById("settingsModal").classList.add("open");
   refreshDiagnostics();
@@ -1466,6 +1586,8 @@ async function saveSettings() {
     default_qwen_model: document.getElementById("setQwenModel").value.trim(),
     agy_bin: document.getElementById("setAgyBin").value.trim(),
     cursor_agent_bin: document.getElementById("setCursorBin").value.trim(),
+    claude_bin: document.getElementById("setClaudeBin").value.trim(),
+    codex_bin: document.getElementById("setCodexBin").value.trim(),
   };
   await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
   Object.assign(state.bootstrapSettings, payload);
@@ -1486,7 +1608,100 @@ async function openExternal(action) {
 }
 
 function closeModal(id) {
+  if (id === "setupModal" && state.setupLocked) return;
   document.getElementById(id).classList.remove("open");
+}
+
+async function openSetupWizard(locked) {
+  state.setupLocked = Boolean(locked);
+  const cancel = document.getElementById("setupCancelBtn");
+  if (cancel) cancel.style.display = state.setupLocked ? "none" : "inline-flex";
+  document.getElementById("setupModal").classList.add("open");
+  if (!state.diagnostics) {
+    try {
+      state.diagnostics = await api("/api/diagnostics");
+    } catch (_) {
+      state.diagnostics = {};
+    }
+  }
+  renderSetupForm(state.diagnostics || {});
+}
+
+function renderSetupForm(diag) {
+  const catalog = activeEngineCatalog();
+  const saved = new Set(state.bootstrapSettings.enabled_engines || []);
+  const list = document.getElementById("setupEngineList");
+  list.innerHTML = "";
+  catalog.forEach((engine) => {
+    const available = Boolean((diag[engine.id] || {}).available);
+    const checked = state.bootstrapSettings.setup_complete ? saved.has(engine.id) : available;
+    const label = document.createElement("label");
+    label.className = "setup-choice";
+    label.innerHTML = `
+      <input type="checkbox" name="setupEngine" value="${escapeHtml(engine.id)}" ${checked ? "checked" : ""} />
+      <span>
+        <b>${escapeHtml(engine.label)}</b>
+        <small>${escapeHtml(engine.hint || "")} ${available ? "На этом компьютере найден." : "На этом компьютере пока не найден — можно включить заранее."}</small>
+      </span>
+    `;
+    label.querySelector("input").addEventListener("change", () => renderSetupQwenModels(diag));
+    list.appendChild(label);
+  });
+  renderSetupQwenModels(diag);
+}
+
+function renderSetupQwenModels(diag) {
+  const box = document.getElementById("setupQwenModels");
+  const qwen = document.querySelector('input[name="setupEngine"][value="qwen"]');
+  if (!box || !qwen || !qwen.checked) {
+    if (box) box.innerHTML = "";
+    return;
+  }
+  const models = (diag.qwen && diag.qwen.models) || [];
+  if (!models.length) {
+    box.innerHTML = `<p class="setup-note">Локальный сервер не ответил. Qwen можно включить сейчас, а имя модели указать в настройках, когда сервер запустится.</p>`;
+    return;
+  }
+  const saved = new Set(state.bootstrapSettings.enabled_qwen_models || []);
+  const useSaved = state.bootstrapSettings.setup_complete && saved.size > 0;
+  box.innerHTML = `<p class="setup-note">Отметьте локальные модели. Первая отмеченная станет моделью по умолчанию.</p>`;
+  models.forEach((name) => {
+    const checked = useSaved ? saved.has(name) : true;
+    const label = document.createElement("label");
+    label.className = "setup-choice";
+    label.innerHTML = `
+      <input type="checkbox" name="setupQwenModel" value="${escapeHtml(name)}" ${checked ? "checked" : ""} />
+      <span><b>${escapeHtml(name)}</b></span>
+    `;
+    box.appendChild(label);
+  });
+}
+
+async function saveSetupChoice() {
+  const engines = [...document.querySelectorAll('input[name="setupEngine"]:checked')].map((el) => el.value);
+  if (!engines.length) {
+    alert("Выберите хотя бы одну модель.");
+    return;
+  }
+  const qwenModels = [...document.querySelectorAll('input[name="setupQwenModel"]:checked')].map((el) => el.value);
+  try {
+    const saved = await api("/api/setup", {
+      method: "POST",
+      body: JSON.stringify({ engines, qwen_models: qwenModels }),
+    });
+    state.bootstrapSettings.setup_complete = true;
+    state.bootstrapSettings.enabled_engines = saved.enabled_engines || engines;
+    state.bootstrapSettings.enabled_qwen_models = saved.enabled_qwen_models || [];
+    if (saved.default_qwen_model) state.bootstrapSettings.default_qwen_model = saved.default_qwen_model;
+    state.setupLocked = false;
+    document.getElementById("setupModal").classList.remove("open");
+    renderEngineChrome();
+    populateAgentDropdowns();
+    renderBoard();
+    if (state.diagnostics) applyEngineDiagnostics(state.diagnostics);
+  } catch (err) {
+    alert(err.message);
+  }
 }
 
 function handleBackdropClick(event, id, fn) {

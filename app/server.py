@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import secrets
 import subprocess
 from pathlib import Path
@@ -12,7 +13,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import STATIC_DIR, AppSettings, get_lan_ips
+from .config import INSTALL_ENGINES, STATIC_DIR, AppSettings, get_lan_ips, read_install_choice
 from .database import Database, parse_skill_markdown
 from .git_tools import get_git_overview, launch_external_action
 from .qr_svg import generate_qr_svg
@@ -56,6 +57,11 @@ class SkillImportRequest(BaseModel):
     file_path: str = ""
     url: str = ""
     fallback_name: str = "Импортированный скилл"
+
+
+class SetupRequest(BaseModel):
+    engines: list[str] = Field(default_factory=list)
+    qwen_models: list[str] = Field(default_factory=list)
 
 
 class AgentCreate(BaseModel):
@@ -286,21 +292,73 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         skills = db.list_skills()
         lan_ips = get_lan_ips()
         lan_urls = [f"http://{ip}:{settings.port}" for ip in lan_ips]
+        install = read_install_choice(db.get_settings_dict())
         return {
             "projects": projects,
             "agents": agents,
             "skills": skills,
             "lan_urls": lan_urls,
             "local_url": f"http://127.0.0.1:{settings.port}",
+            "engine_catalog": INSTALL_ENGINES,
             "settings": {
                 "lm_studio_url": settings.lm_studio_url,
                 "default_qwen_model": settings.default_qwen_model,
                 "agy_bin": settings.agy_bin or "",
                 "cursor_agent_bin": settings.cursor_agent_bin or "",
                 "cursor_ide_bin": settings.cursor_ide_bin or "",
+                "claude_bin": settings.claude_bin or "",
+                "codex_bin": settings.codex_bin or "",
                 "antigravity_ls_address": settings.antigravity_ls_address,
                 "has_csrf_token": bool(settings.antigravity_csrf_token),
+                "setup_complete": install["setup_complete"],
+                "enabled_engines": install["enabled_engines"],
+                "enabled_qwen_models": install["enabled_qwen_models"],
             },
+        }
+
+    def _assert_engine_allowed(engine: str) -> None:
+        known = {item["id"] for item in INSTALL_ENGINES}
+        if engine not in known:
+            raise HTTPException(status_code=400, detail="Неизвестный движок")
+        choice = read_install_choice(db.get_settings_dict())
+        if choice["setup_complete"] and engine not in choice["enabled_engines"]:
+            raise HTTPException(
+                status_code=400,
+                detail="Эта модель выключена. Включите её через «Изменить набор моделей».",
+            )
+
+    @app.post("/api/setup")
+    async def save_setup(body: SetupRequest) -> dict[str, Any]:
+        known = [item["id"] for item in INSTALL_ENGINES]
+        engines = [item for item in known if item in {e.strip() for e in body.engines}]
+        if not engines:
+            raise HTTPException(status_code=400, detail="Выберите хотя бы одну модель")
+        models: list[str] = []
+        if "qwen" in engines:
+            seen: set[str] = set()
+            for name in body.qwen_models:
+                clean = name.strip()
+                if clean and clean not in seen:
+                    seen.add(clean)
+                    models.append(clean)
+        values = {
+            "setup_complete": "1",
+            "enabled_engines": json.dumps(engines, ensure_ascii=False),
+            "enabled_qwen_models": json.dumps(models, ensure_ascii=False),
+        }
+        if models:
+            current = db.get_settings_dict().get("default_qwen_model", "").strip()
+            if current not in models:
+                values["default_qwen_model"] = models[0]
+        db.set_settings(values)
+        manager.refresh_settings_from_db()
+        choice = read_install_choice(db.get_settings_dict())
+        return {
+            "ok": True,
+            "setup_complete": True,
+            "enabled_engines": choice["enabled_engines"],
+            "enabled_qwen_models": choice["enabled_qwen_models"],
+            "default_qwen_model": db.get_settings_dict().get("default_qwen_model", ""),
         }
 
     @app.post("/api/auth/login")
@@ -384,6 +442,8 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             "agy_bin",
             "cursor_agent_bin",
             "cursor_ide_bin",
+            "claude_bin",
+            "codex_bin",
             "antigravity_ls_address",
             "antigravity_csrf_token",
         }
@@ -571,12 +631,13 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
 
     @app.post("/api/agents")
     async def create_agent(body: AgentCreate) -> dict[str, Any]:
-        if body.engine not in ("antigravity", "cursor", "qwen"):
-            raise HTTPException(status_code=400, detail="Движок должен быть antigravity, cursor или qwen")
+        _assert_engine_allowed(body.engine)
         return db.create_agent(body.model_dump())
 
     @app.patch("/api/agents/{agent_id}")
     async def update_agent(agent_id: str, body: AgentUpdate) -> dict[str, Any]:
+        if body.engine is not None:
+            _assert_engine_allowed(body.engine)
         updated = db.update_agent(agent_id, body.model_dump(exclude_none=True))
         if not updated:
             raise HTTPException(status_code=404, detail="Агент не найден")
