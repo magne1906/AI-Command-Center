@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from .access_control import requires_access_key
 from .config import INSTALL_ENGINES, STATIC_DIR, AppSettings, get_lan_ips, read_install_choice
 from .project_guides import publish_project_guides
+from .relocate import FolderMissing, client_may_open_folder_dialog, pick_folder_native, suggest_replacement_folders
 from .updater import (
     UpdateError,
     check_for_updates,
@@ -172,6 +173,11 @@ class ExternalOpenRequest(BaseModel):
 
 class TunnelStartRequest(BaseModel):
     provider: str = "cloudflared"
+
+
+class RelocateRequest(BaseModel):
+    path: str
+    apply: bool = False
 
 
 class TokenLoginRequest(BaseModel):
@@ -579,6 +585,23 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             "dirs": subdirs[:400],
         }
 
+    @app.post("/api/fs/pick-folder")
+    async def pick_folder(request: Request) -> dict[str, Any]:
+        client_host = request.client.host if request.client else ""
+        if not client_may_open_folder_dialog(client_host):
+            raise HTTPException(
+                status_code=403,
+                detail=tr("Folder dialog is only available on this computer. Type the path instead."),
+            )
+        initial = request.query_params.get("initial", "")
+        try:
+            chosen = await asyncio.to_thread(pick_folder_native, initial)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not chosen:
+            return {"cancelled": True, "path": ""}
+        return {"cancelled": False, "path": chosen}
+
     # --- Projects ---
     @app.get("/api/projects")
     async def list_projects() -> list[dict[str, Any]]:
@@ -609,6 +632,30 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             raise HTTPException(status_code=404, detail=tr("Project not found"))
         return updated
 
+    @app.get("/api/projects/{project_id}/folder-suggestions")
+    async def project_folder_suggestions(project_id: str) -> dict[str, Any]:
+        proj = db.get_project(project_id)
+        if not proj:
+            raise HTTPException(status_code=404, detail=tr("Project not found"))
+        return {
+            "path": proj["path"],
+            "folder_missing": proj.get("folder_missing", False),
+            "suggestions": suggest_replacement_folders(proj["path"]),
+        }
+
+    @app.post("/api/projects/{project_id}/relocate")
+    async def relocate_project(project_id: str, body: RelocateRequest) -> dict[str, Any]:
+        try:
+            plan = db.relocate_project(project_id, body.path, body.apply)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if plan is None:
+            raise HTTPException(status_code=404, detail=tr("Project not found"))
+        if body.apply and plan.get("project"):
+            publish_project_guides(plan["project"]["path"], db.db_path.parent)
+            await manager.broadcast("project_updated", {"project": plan["project"]})
+        return plan
+
     @app.delete("/api/projects/{project_id}")
     async def delete_project(project_id: str) -> dict[str, Any]:
         ok = db.delete_project(project_id)
@@ -638,6 +685,11 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             body.prompt,
         )
         if not res.get("ok"):
+            if res.get("folder_missing"):
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "folder_missing", "message": res.get("error", ""), "path": proj["path"]},
+                )
             raise HTTPException(status_code=400, detail=res.get("error", tr("Could not start")))
         return res
 
@@ -758,7 +810,15 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
 
         if body.auto_run and task.get("agent_id"):
             prompt = body.initial_prompt.strip() or body.description.strip() or body.title.strip()
-            await manager.start_run(task["id"], prompt)
+            try:
+                await manager.start_run(task["id"], prompt)
+            except FolderMissing as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "folder_missing", "message": str(exc), "path": exc.path},
+                ) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             task = db.get_task(task["id"]) or task
         elif body.initial_prompt.strip():
             db.add_message(task["id"], "user", body.initial_prompt.strip(), sender_name=tr("You"))
@@ -800,6 +860,11 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             raise HTTPException(status_code=400, detail=tr("Enter a message or an instruction for the agent"))
         try:
             return await manager.start_run(task_id, body.prompt.strip(), body.agent_id)
+        except FolderMissing as exc:
+            raise HTTPException(
+                status_code=409,
+                detail={"code": "folder_missing", "message": str(exc), "path": exc.path},
+            ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -840,7 +905,15 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
         await manager.broadcast("task_updated", {"task": updated})
 
         if body.auto_start:
-            return await manager.start_run(task_id, body.instruction.strip(), target_agent["id"])
+            try:
+                return await manager.start_run(task_id, body.instruction.strip(), target_agent["id"])
+            except FolderMissing as exc:
+                raise HTTPException(
+                    status_code=409,
+                    detail={"code": "folder_missing", "message": str(exc), "path": exc.path},
+                ) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "task": updated}
 
     @app.post("/api/approvals/{approval_id}/resolve")

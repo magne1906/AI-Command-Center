@@ -25,7 +25,14 @@ def resolve_safe_path(
 def get_git_overview(project_path: str) -> dict[str, Any]:
     root = Path(project_path)
     if not root.is_dir():
-        return {"is_git": False, "error": tr("Folder not found: {path}", path=project_path), "branch": "", "files": [], "diff": ""}
+        return {
+            "is_git": False,
+            "folder_missing": True,
+            "error": tr("Folder not found: {path}", path=project_path),
+            "branch": "",
+            "files": [],
+            "diff": "",
+        }
 
     try:
         check = subprocess.run(
@@ -124,7 +131,11 @@ def launch_external_action(
 ) -> dict[str, Any]:
     root = Path(project_path)
     if not root.is_dir():
-        return {"ok": False, "error": tr("Project folder does not exist: {path}", path=project_path)}
+        return {
+            "ok": False,
+            "folder_missing": True,
+            "error": tr("Folder not found: {path}", path=project_path),
+        }
 
     try:
         if action == "explorer":

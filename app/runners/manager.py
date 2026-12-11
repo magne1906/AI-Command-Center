@@ -270,9 +270,16 @@ class RunManager:
         if override_agent_id and override_agent_id != task.get("agent_id"):
             task = self.db.update_task(task_id, {"agent_id": override_agent_id}) or task
 
-        work_dirs = self._resolve_task_work_dirs(project, task, agent)
+        from ..relocate import FolderMissing
+
+        try:
+            work_dirs = self._resolve_task_work_dirs(project, task, agent)
+        except ValueError:
+            if not Path(project_path).is_dir():
+                raise FolderMissing(project_path)
+            raise
         if not Path(project_path).is_dir() and not (task.get("work_dirs") or agent.get("work_dirs")):
-            raise ValueError(tr("Project folder does not exist: {path}", path=project_path))
+            raise FolderMissing(project_path)
         effective_project_path = project_path if Path(project_path).is_dir() else work_dirs[0]
         publish_project_guides(effective_project_path, self.db.db_path.parent)
         skills_block = self._build_skills_block(task, agent)
