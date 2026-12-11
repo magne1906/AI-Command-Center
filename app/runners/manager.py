@@ -19,7 +19,9 @@ from ..config import (
 )
 from ..database import Database
 from ..git_tools import kill_process_tree_windows
-from ..i18n import localize_agent, localize_skill, reply_directive, tr
+from ..i18n import localize_agent, reply_directive, tr
+from ..library import build_prompt_index
+from ..project_guides import publish_project_guides
 from .cli_runners import run_cli_engine
 from .qwen_runner import fetch_lm_studio_models, run_qwen_agent
 
@@ -40,6 +42,7 @@ class RunManager:
         self._connections: set[WebSocket] = set()
         self._active_runs: dict[str, ActiveRun] = {}
         self._approval_Waiters: dict[str, asyncio.Future[tuple[bool, str]]] = {}
+        self.recover_stuck_tasks()
 
     def refresh_settings_from_db(self) -> None:
         stored = self.db.get_settings_dict()
@@ -149,17 +152,28 @@ class RunManager:
 
     def _build_skills_block(self, task: dict[str, Any], agent: dict[str, Any]) -> str:
         combined_ids = list(dict.fromkeys((agent.get("skill_ids") or []) + (task.get("skill_ids") or [])))
-        skills = [localize_skill(sk) for sk in self.db.get_skills_by_ids(combined_ids)]
-        if not skills:
-            return ""
-        chunks = [tr("### Attached skills (apply these rules):")]
-        for idx, sk in enumerate(skills, start=1):
-            chunks.append(
-                f"#### {idx}. {sk['name']} [{sk['category']}]\n"
-                + (f"*{sk['description']}*\n" if sk.get("description") else "")
-                + f"{sk['instructions']}"
-            )
-        return "\n\n".join(chunks)
+        return build_prompt_index(self.db.db_path.parent, combined_ids)
+
+    def recover_stuck_tasks(self) -> None:
+        """A restarted board has no live approval waiters. Leave those cards runnable."""
+        for task in self.db.list_tasks():
+            if task.get("status") in ("waiting_approval", "in_progress") and task["id"] not in self._active_runs:
+                self._release_stuck_task(
+                    task["id"],
+                    tr("The previous run is no longer active. You can run the task again."),
+                )
+
+    def _release_stuck_task(self, task_id: str, reason: str) -> None:
+        for appr in self.db.list_approvals(task_id):
+            if appr["status"] == "pending":
+                self.db.resolve_approval(appr["id"], "rejected", reason)
+                waiter = self._approval_Waiters.pop(appr["id"], None)
+                if waiter and not waiter.done():
+                    waiter.set_result((False, reason))
+        self.db.update_task(
+            task_id,
+            {"status": "todo", "active_run_id": "", "blocked_reason": reason},
+        )
 
     def _build_cli_prompt(
         self,
@@ -257,7 +271,9 @@ class RunManager:
         if not Path(project_path).is_dir() and not (task.get("work_dirs") or agent.get("work_dirs")):
             raise ValueError(tr("Project folder does not exist: {path}", path=project_path))
         effective_project_path = project_path if Path(project_path).is_dir() else work_dirs[0]
+        publish_project_guides(effective_project_path, self.db.db_path.parent)
         skills_block = self._build_skills_block(task, agent)
+        self._release_stuck_task(task_id, "") if task.get("status") == "waiting_approval" else None
 
         run_id = f"run-{uuid.uuid4().hex[:8]}"
         user_msg = self.db.add_message(
@@ -348,6 +364,7 @@ class RunManager:
                         permission_mode=perm_mode,
                         on_event=on_event,
                         request_approval=request_approval,
+                        library_dir=str(self.db.db_path.parent),
                     )
                     if executed_tools:
                         msg_meta["tools"] = executed_tools
@@ -424,6 +441,7 @@ class RunManager:
                 await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": False})
 
             except Exception as exc:
+                self._release_stuck_task(task_id, "")
                 err_msg = self.db.add_message(
                     task_id=task_id,
                     sender_type="error",
@@ -448,6 +466,12 @@ class RunManager:
     async def stop_run(self, task_id: str) -> bool:
         active = self._active_runs.get(task_id)
         if not active:
+            task = self.db.get_task(task_id)
+            if task and task.get("status") in ("waiting_approval", "in_progress"):
+                reason = tr("Stopped. You can run the task again.")
+                self._release_stuck_task(task_id, reason)
+                await self.broadcast("task_updated", {"task": self.db.get_task(task_id)})
+                return True
             self.db.update_task(task_id, {"active_run_id": ""})
             return False
 
@@ -474,5 +498,17 @@ class RunManager:
         waiter = self._approval_Waiters.get(approval_id)
         if waiter and not waiter.done():
             waiter.set_result((approved, note))
+        else:
+            task = self.db.get_task(resolved["task_id"])
+            pending = [item for item in self.db.list_approvals(resolved["task_id"]) if item["status"] == "pending"]
+            if task and task.get("status") == "waiting_approval" and not pending and resolved["task_id"] not in self._active_runs:
+                self.db.update_task(
+                    resolved["task_id"],
+                    {
+                        "status": "todo",
+                        "active_run_id": "",
+                        "blocked_reason": tr("The previous run is no longer active. You can run the task again."),
+                    },
+                )
         await self.broadcast("approval_resolved", {"task_id": resolved["task_id"], "approval": resolved})
         return resolved

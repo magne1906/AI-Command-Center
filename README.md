@@ -9,7 +9,9 @@ Default engines:
 - **Antigravity** — the `agy` CLI, plus an optional bridge to `ConversationService`
 - **Cursor** — `cursor-agent` / `cursor agent`, and opening the project in Cursor IDE
 - **Local Qwen** — an OpenAI-compatible server (PolyStrata, LM Studio, Ollama, or your own URL) that can list files, edit them, search, show `git diff`, and run PowerShell
+- **OpenAI API / FreeLLMAPI** — any OpenAI-compatible chat endpoint, with its own URL and API key on the agent. The board sends `Authorization: Bearer`. A wrong key is HTTP 401, and a suspended or exhausted free tier is HTTP 429. Those are shown on the card as key or quota errors. HTTP 429 is retried with backoff. A refused connection is reported separately.
 - **Claude Code** and **Codex CLI** — available when the matching binary is already on the machine
+- **Custom CLI** — any terminal agent. The launch command can use `{prompt}`, `{model}`, and `{cwd}` (for example `aider --yes-always --message {prompt}`)
 
 ## Install on Windows
 
@@ -44,7 +46,7 @@ python --version
 
 The version must be `Python 3.11` or newer. If the command is not found, close the terminal and open it again after installing Python. Run `python` and `pip` from the project folder, not from `System32`.
 
-On the first open, the board asks which models to keep: Antigravity, Cursor, local Qwen (and the concrete model names if that server is already running), Claude Code, and Codex. Engines found on this computer start checked. A model you turn off disappears from filters and the agent list. Its cards and profiles stay and come back if you enable it again. Change the set later from settings, with **Change model set**.
+On the first open, the board asks which models to keep: Antigravity, Cursor, local Qwen (and the concrete model names if that server is already running), OpenAI API / FreeLLMAPI, Claude Code, Codex, and Custom CLI. Engines found on this computer start checked. A model you turn off disappears from filters and the agent list. Its cards and profiles stay and come back if you enable it again. Change the set later from settings, with **Change model set**. OpenAI API and Custom CLI stay available after setup so a key or a command can be added later.
 
 The board does not install the agent programs themselves. A checked engine works once its CLI or local server is already on the computer.
 
@@ -61,7 +63,8 @@ python -m unittest discover -s tests -v
 - A card has a priority, an agent, working folders, and attached skills. A working folder can be the project root or a subfolder.
 - A live WebSocket log of the run: what the agent reads, writes, and asks.
 - Filter cards by engine.
-- From a phone on the same network, open the LAN address. The board can show a QR code for that address and includes a PWA manifest.
+- From a phone on the same network, open the LAN address. The QR code in Settings includes the access key, so the phone can sign in. Localhost on this computer does not ask for the key.
+- Every other client, including Wi-Fi and Tailscale, must send the access key. WebSocket `/ws` uses the same rule. Settings has an explicit opt-in, **Trust devices on my LAN and Tailscale without the access key**, which turns that check off for private addresses only. Internet tunnels still require the key.
 - Cloudflare Quick Tunnel or ngrok can expose the board. A request from outside without the access key is rejected. The key is created locally and can be rotated.
 
 ## Agents and permissions
@@ -72,10 +75,12 @@ The permission mode is set on the card and on the agent:
 
 | Mode | What is allowed |
 |---|---|
-| Read only | Inspect the project and write a result. File writes and commands are blocked. |
-| Ask for approval | Before a file write or a command, the card moves to **Waiting for approval** and shows a diff. |
+| Read only | Inspect the project and write a result. Qwen and OpenAI-compatible tools refuse writes and commands. Claude is started with `--permission-mode plan` and read tools only. Cursor is started with `--mode plan`. Codex uses `--sandbox read-only`. Antigravity uses `--sandbox`. A custom CLI has no shared read-only flag: the board labels it as not enforced and reverts file edits in the working folders after the run. Shell or network side effects from that CLI are not blocked. |
+| Ask for approval | Qwen and OpenAI-compatible tools pause on each file edit or command and show a diff. CLI print mode cannot pause on each edit. The board snapshots the working folders, lets the CLI run, then asks you to keep or revert the diff. Reject restores the snapshot. |
 | Auto-edit files | File edits proceed. PowerShell still asks. |
 | Full autopilot | The agent runs without pauses. |
+
+If a run dies while a card sits in **Waiting for approval** (the board was restarted, or the engine failed), Stop or a new run clears that card so it can be retried. The error text stays on the card.
 
 Local Qwen can list files, read them, search code, show `git diff`, write, replace a snippet, and run PowerShell. It will not open a path outside the task's working folders.
 
@@ -83,9 +88,27 @@ Local Qwen can list files, read them, search code, show `git diff`, write, repla
 
 An architect in read-only mode studies the project and writes a brief. In **Brief and hand-off**, one action sends that brief to the assignee — Cursor, Qwen, or another agent on the card. The hand-off skill requires a goal, a file list, edge cases, and a check you can actually run.
 
-## Skills
+## Skills, roles, and rules
 
-A skill is an instruction mixed into the agent and card prompt. Write your own text on the board, upload a `.md` file, or import a `SKILL.md` from a GitHub link (one file, a folder, or a repository).
+Skills, roles, and shared rules are files. SQLite only indexes them.
+
+| Path | What it is |
+|---|---|
+| `skills/<id>/SKILL.md` | Built-in skill. YAML frontmatter has `name`, `description`, and `when-to-use`. The body is the instruction. |
+| `roles/<id>/ROLE.md` | Built-in role (the agent profile: engine, permission, prompt). API keys are not written here. |
+| `rules/shared.md` | Rules that apply to every agent. |
+| `data/library/skills/`, `data/library/roles/`, `data/library/rules/` | Skills, roles, and rules you create, edit, or import. A file here with the same id overrides the built-in one. |
+
+The agent prompt gets an index only: name, when to use it, and the file path. The agent opens the full file when the task needs it. Qwen and OpenAI-compatible engines, which cannot open those paths themselves, get a `load_skill(name)` tool that returns one file.
+
+When you add a project or start a run, the board updates that project folder so other agents can find the same index:
+
+- `AGENTS.md`, `CLAUDE.md`, and `GEMINI.md` get a block between `<!-- AICC:managed:start -->` and `<!-- AICC:managed:end -->`. Text outside that block is left as it is.
+- `.cursor/rules/ai-command-center.mdc` is the board's own pointer. Other files in `.cursor/rules/` are not modified.
+
+On startup the board copies real edits out of an older database into `data/library/` once, without overwriting a library file that is already there, then indexes the files again. Built-in text that was only translated in the interface is not treated as an edit. Importing a `.md` file or a GitHub `SKILL.md` writes a file under `data/library/skills/`.
+
+A skill is no longer copied in full into every prompt. Write your own text on the board, upload a `.md` file, or import a `SKILL.md` from a GitHub link (one file, a folder, or a repository).
 
 Included:
 
@@ -129,7 +152,7 @@ Secrets are not hard-coded. An empty value means "find the binary on this machin
 
 ## What stays out of git
 
-`data/`, `.env` files, keys, and stray logs are not committed. The database holds your project paths, agent keys, and the remote-access key. Do not copy it into the repository or send it to anyone.
+`data/` (including `data/library/` and the database), `.env` files, keys, and stray logs are not committed. One-off scratch scripts named `_*` in the repo root are ignored too. The database holds your project paths, agent keys, and the remote-access key. Do not copy it into the repository or send it to anyone. After you pull this version, restart the board so the library migration runs. If old `_*` scratch files are still on disk, you can delete them locally. On a phone, open the QR code from Settings again so it picks up the access key.
 
 ## License
 

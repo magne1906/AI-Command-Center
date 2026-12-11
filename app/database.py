@@ -24,6 +24,7 @@ def parse_skill_markdown(raw_md: str, fallback_name: str = "New skill") -> dict[
     name = fallback_name
     description = ""
     category = "Imported"
+    when_to_use = ""
     body = text
 
     fm_match = re.match(r"^---\s*\r?\n([\s\S]*?)\r?\n---\s*\r?\n([\s\S]*)$", text)
@@ -33,13 +34,15 @@ def parse_skill_markdown(raw_md: str, fallback_name: str = "New skill") -> dict[
             if ":" in line:
                 k, v = line.split(":", 1)
                 k_clean = k.strip().lower()
-                v_clean = v.strip().strip("\"'")
+                v_clean = v.strip()
                 if k_clean == "name" and v_clean and v_clean not in (">-", "|"):
-                    name = v_clean
+                    name = _unquote_scalar(v_clean)
                 elif k_clean == "description" and v_clean and v_clean not in (">-", "|"):
-                    description = v_clean
+                    description = _unquote_scalar(v_clean)
+                elif k_clean in ("when-to-use", "when_to_use") and v_clean:
+                    when_to_use = _unquote_scalar(v_clean)
                 elif k_clean == "category" and v_clean:
-                    category = v_clean
+                    category = _unquote_scalar(v_clean)
 
     if not description:
         first_para = next((ln.strip("# ").strip() for ln in body.splitlines() if ln.strip() and not ln.startswith("#")), "")
@@ -49,8 +52,21 @@ def parse_skill_markdown(raw_md: str, fallback_name: str = "New skill") -> dict[
         "name": name,
         "category": category,
         "description": description,
+        "when_to_use": when_to_use,
         "instructions": body or text,
     }
+
+
+def _unquote_scalar(value: str) -> str:
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, str):
+                return parsed
+        except json.JSONDecodeError:
+            return text[1:-1]
+    return text
 
 
 def _loads_list(raw: Optional[str]) -> list[str]:
@@ -198,6 +214,8 @@ class Database:
             self._ensure_column(conn, "agents", "api_base_url", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "agents", "api_key", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "agents", "cli_command", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "agents", "source_path", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "skills", "source_path", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "tasks", "work_dirs_json", "TEXT NOT NULL DEFAULT '[]'")
             self._ensure_column(conn, "tasks", "skill_ids_json", "TEXT NOT NULL DEFAULT '[]'")
 
@@ -233,6 +251,8 @@ class Database:
                         now,
                     ),
                 )
+
+            self._export_user_library(conn)
 
             rev = conn.execute("SELECT value FROM settings WHERE key = 'content_rev'").fetchone()
             if not rev or rev[0] != "en-1":
@@ -274,6 +294,22 @@ class Database:
                     ),
                 )
             conn.commit()
+        from .library import sync_library
+
+        sync_library(self)
+
+    def _export_user_library(self, conn: sqlite3.Connection) -> None:
+        """Write real user edits to files before built-in text is refreshed."""
+        from .library import export_agent_if_edited, export_skill_if_edited
+
+        skill_rows = [dict(row) for row in conn.execute("SELECT * FROM skills").fetchall()]
+        for row in skill_rows:
+            export_skill_if_edited(self.db_path.parent, row)
+        for row in conn.execute("SELECT * FROM agents").fetchall():
+            item = dict(row)
+            item["skill_ids"] = _loads_list(item.get("skill_ids_json"))
+            item["work_dirs"] = _loads_list(item.get("work_dirs_json"))
+            export_agent_if_edited(self.db_path.parent, item)
 
     # --- Settings ---
     def get_settings_dict(self) -> dict[str, str]:
@@ -402,7 +438,62 @@ class Database:
                 ),
             )
             conn.commit()
-        return self.get_skill(sid)  # type: ignore[return-value]
+        created = self.get_skill(sid)
+        if created:
+            from .library import write_user_skill
+
+            created["when_to_use"] = (data.get("when_to_use") or "").strip()
+            path = write_user_skill(self.db_path.parent, created)
+            self._set_source_path("skills", sid, str(path))
+            created = self.get_skill(sid)
+        return created  # type: ignore[return-value]
+
+    def upsert_skill_from_file(self, data: dict[str, Any]) -> None:
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT id FROM skills WHERE id = ?", (data["id"],)).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE skills
+                    SET name = ?, category = ?, description = ?, instructions = ?, source_path = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        data["name"],
+                        data.get("category") or "General",
+                        data.get("description") or "",
+                        data.get("instructions") or "",
+                        data.get("source_path") or "",
+                        now,
+                        data["id"],
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO skills (id, name, category, description, instructions, source_path, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        data["id"],
+                        data["name"],
+                        data.get("category") or "General",
+                        data.get("description") or "",
+                        data.get("instructions") or "",
+                        data.get("source_path") or "",
+                        now,
+                        now,
+                    ),
+                )
+            conn.commit()
+
+    def _set_source_path(self, table: str, row_id: str, source_path: str) -> None:
+        if table not in ("skills", "agents"):
+            return
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE {table} SET source_path = ? WHERE id = ?", (source_path, row_id))
+            conn.commit()
 
     def update_skill(self, skill_id: str, fields: dict[str, Any]) -> Optional[dict[str, Any]]:
         allowed = {"name", "category", "description", "instructions"}
@@ -415,9 +506,20 @@ class Database:
         with self._lock, self._connect() as conn:
             conn.execute(f"UPDATE skills SET {cols} WHERE id = ?", vals)
             conn.commit()
-        return self.get_skill(skill_id)
+        updated = self.get_skill(skill_id)
+        if updated:
+            from .library import write_user_skill
 
-    def delete_skill(self, skill_id: str) -> bool:
+            path = write_user_skill(self.db_path.parent, updated)
+            self._set_source_path("skills", skill_id, str(path))
+            updated = self.get_skill(skill_id)
+        return updated
+
+    def delete_skill(self, skill_id: str, *, remove_files: bool = True) -> bool:
+        if remove_files:
+            from .library import hide_record
+
+            hide_record(self, skill_id)
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM skills WHERE id = ?", (skill_id,))
             conn.commit()
@@ -480,7 +582,70 @@ class Database:
                 ),
             )
             conn.commit()
+        created = self.get_agent(aid, mask_secret=False)
+        if created:
+            from .library import write_user_role
+
+            path = write_user_role(self.db_path.parent, created)
+            self._set_source_path("agents", aid, str(path))
         return self.get_agent(aid, mask_secret=True)  # type: ignore[return-value]
+
+    def upsert_agent_from_file(self, data: dict[str, Any]) -> None:
+        now = utc_now()
+        skills_json = json.dumps(data.get("skill_ids") or [], ensure_ascii=False)
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT api_key, extra_args, work_dirs_json FROM agents WHERE id = ?", (data["id"],)).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE agents
+                    SET name = ?, engine = ?, role = ?, avatar_color = ?, icon = ?, model = ?,
+                        permission_mode = ?, system_prompt = ?, api_base_url = ?, cli_command = ?,
+                        skill_ids_json = ?, source_path = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        data["name"],
+                        data.get("engine") or "custom_cli",
+                        data.get("role") or "developer",
+                        data.get("avatar_color") or "#6366f1",
+                        data.get("icon") or "bot",
+                        data.get("model") or "",
+                        data.get("permission_mode") or "ask_approval",
+                        data.get("system_prompt") or "",
+                        data.get("api_base_url") or "",
+                        data.get("cli_command") or "",
+                        skills_json,
+                        data.get("source_path") or "",
+                        data["id"],
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO agents
+                    (id, name, engine, role, avatar_color, icon, model, permission_mode, system_prompt, extra_args,
+                     api_base_url, api_key, cli_command, skill_ids_json, work_dirs_json, source_path, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', ?, ?, '[]', ?, ?)
+                    """,
+                    (
+                        data["id"],
+                        data["name"],
+                        data.get("engine") or "custom_cli",
+                        data.get("role") or "developer",
+                        data.get("avatar_color") or "#6366f1",
+                        data.get("icon") or "bot",
+                        data.get("model") or "",
+                        data.get("permission_mode") or "ask_approval",
+                        data.get("system_prompt") or "",
+                        data.get("api_base_url") or "",
+                        data.get("cli_command") or "",
+                        skills_json,
+                        data.get("source_path") or "",
+                        now,
+                    ),
+                )
+            conn.commit()
 
     def update_agent(self, agent_id: str, fields: dict[str, Any]) -> Optional[dict[str, Any]]:
         allowed = {
@@ -513,9 +678,19 @@ class Database:
         with self._lock, self._connect() as conn:
             conn.execute(f"UPDATE agents SET {cols} WHERE id = ?", vals)
             conn.commit()
+        updated = self.get_agent(agent_id, mask_secret=False)
+        if updated:
+            from .library import write_user_role
+
+            path = write_user_role(self.db_path.parent, updated)
+            self._set_source_path("agents", agent_id, str(path))
         return self.get_agent(agent_id, mask_secret=True)
 
-    def delete_agent(self, agent_id: str) -> bool:
+    def delete_agent(self, agent_id: str, *, remove_files: bool = True) -> bool:
+        if remove_files:
+            from .library import hide_record
+
+            hide_record(self, agent_id)
         with self._lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
             conn.commit()

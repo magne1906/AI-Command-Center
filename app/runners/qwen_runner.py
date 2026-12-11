@@ -12,6 +12,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 
+from ..api_client import ApiCallError, openai_auth_headers, open_stream_with_retry, request_with_retry
 from ..git_tools import get_git_overview, resolve_safe_path
 from ..i18n import translate_descriptions, tr
 
@@ -129,6 +130,20 @@ QWEN_TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "load_skill",
+            "description": "Read one skill, role, or rule file by its name or id from the index. Use this when you cannot open files yourself.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Skill, role, or rule name or id from the index"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
 ]
 
 TOOL_CALL_XML_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
@@ -159,9 +174,9 @@ def parse_fallback_tool_calls(text: str) -> list[dict[str, Any]]:
 
 async def _probe_openai_models(base_url: str, api_key: str) -> dict[str, Any]:
     url = base_url.rstrip("/") + "/models"
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    async with httpx.AsyncClient(timeout=4.0) as client:
-        resp = await client.get(url, headers=headers)
+    headers = openai_auth_headers(api_key)
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        resp = await request_with_retry(client, "GET", url, headers=headers)
         resp.raise_for_status()
         payload = resp.json()
         data_list = payload.get("data", [])
@@ -208,11 +223,17 @@ async def fetch_lm_studio_models(
                 candidates.append(fallback)
 
     last_err = ""
+    last_kind = ""
     for candidate in candidates:
         if not candidate:
             continue
         try:
             return await _probe_openai_models(candidate, api_key)
+        except ApiCallError as exc:
+            last_err = str(exc)
+            last_kind = exc.kind
+            if exc.kind in {"unauthorized", "forbidden", "rate_limited"}:
+                break
         except Exception as exc:
             if not last_err:
                 last_err = str(exc)
@@ -223,6 +244,7 @@ async def fetch_lm_studio_models(
         "models": [],
         "recommended": "",
         "error": last_err,
+        "error_kind": last_kind,
     }
 
 
@@ -347,9 +369,24 @@ async def execute_qwen_tool(
     permission_mode: str,
     request_approval: ApprovalCallback,
     allowed_dirs: Optional[list[str]] = None,
+    library_dir: str = "",
 ) -> str:
     effective_root = allowed_dirs[0] if allowed_dirs else project_path
     try:
+        if tool_name == "load_skill":
+            from pathlib import Path
+
+            from ..library import load_skill_record
+
+            record = load_skill_record(str(args.get("name") or ""), Path(library_dir) if library_dir else None)
+            if not record:
+                return tr("No skill, role, or rule named {name}.", name=args.get("name") or "")
+            return (
+                f"# {record['name']}\n"
+                + (record.get("description") or "")
+                + "\n\n"
+                + (record.get("instructions") or "")
+            )
         if tool_name == "list_files":
             return await asyncio.to_thread(_exec_list_files, effective_root, args)
         if tool_name == "read_file":
@@ -539,7 +576,11 @@ async def _run_final_synthesis(
         "stream": True,
     }
     synth_buf: list[str] = []
-    async with client.stream("POST", endpoint, headers=headers, json=synth_payload) as resp:
+    try:
+        resp = await open_stream_with_retry(client, "POST", endpoint, headers=headers, json_body=synth_payload)
+    except ApiCallError as exc:
+        raise RuntimeError(str(exc)) from exc
+    try:
         if resp.status_code >= 400:
             err_body = (await resp.aread()).decode("utf-8", errors="replace")
             raise RuntimeError(tr("Qwen API error while writing the report (HTTP {status}): {body}", status=resp.status_code, body=err_body[:500]))
@@ -565,6 +606,10 @@ async def _run_final_synthesis(
             if t_piece:
                 synth_buf.append(t_piece)
                 await on_event("stream_chunk", {"delta": t_piece, "step": step_num})
+    finally:
+        closer = getattr(resp, "aclose", None)
+        if closer is not None:
+            await closer()
     return "".join(synth_buf).strip()
 
 
@@ -583,6 +628,7 @@ async def run_qwen_agent(
     on_event: EventCallback,
     request_approval: ApprovalCallback,
     max_steps: int = 30,
+    library_dir: str = "",
 ) -> tuple[str, list[str]]:
     status = await fetch_lm_studio_models(base_url, api_key, allow_fallbacks=allow_url_fallbacks)
     chosen_model = model.strip()
@@ -593,8 +639,11 @@ async def run_qwen_agent(
         available_models = status.get("models") or []
         if not chosen_model or (allow_url_fallbacks and available_models and chosen_model not in available_models):
             chosen_model = status.get("recommended") or chosen_model
+    elif status.get("error_kind") in {"unauthorized", "forbidden", "rate_limited", "unreachable"}:
+        raise RuntimeError(str(status.get("error") or status.get("error_kind")))
     elif chosen_model and not allow_url_fallbacks:
-        # Some OpenAI-compatible gateways disable /models while supporting /chat/completions
+        # Some OpenAI-compatible gateways disable /models while supporting /chat/completions.
+        # Auth and quota errors are handled above and are not reported as a dead server.
         clean_u = base_url.strip().rstrip("/")
         active_base_url = clean_u if clean_u.endswith("/v1") else clean_u
         context_tokens = 32768
@@ -633,9 +682,7 @@ async def run_qwen_agent(
     api_messages: list[dict[str, Any]] = [{"role": "system", "content": full_sys_prompt}]
     api_messages.extend(conversation_messages)
 
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+    headers = openai_auth_headers(api_key, json_body=True)
 
     endpoint = active_base_url.rstrip("/") + "/chat/completions"
     final_answer_parts: list[str] = []
@@ -660,7 +707,8 @@ async def run_qwen_agent(
             tool_calls_acc: dict[int, dict[str, str]] = {}
 
             try:
-                async with client.stream("POST", endpoint, headers=headers, json=payload) as resp:
+                resp = await open_stream_with_retry(client, "POST", endpoint, headers=headers, json_body=payload)
+                try:
                     if resp.status_code >= 400:
                         err_body = (await resp.aread()).decode("utf-8", errors="replace")
                         if _is_context_overflow_error(resp.status_code, err_body):
@@ -729,8 +777,19 @@ async def run_qwen_agent(
                                 entry["name"] += fn["name"]
                             if fn.get("arguments"):
                                 entry["arguments"] += fn["arguments"]
+                finally:
+                    closer = getattr(resp, "aclose", None)
+                    if closer is not None:
+                        await closer()
+            except ApiCallError as exc:
+                raise RuntimeError(str(exc)) from exc
             except httpx.ConnectError as exc:
-                raise RuntimeError(tr("Could not connect to the Qwen server ({url}): {error}", url=active_base_url, error=exc)) from exc
+                raise RuntimeError(
+                    tr(
+                        "Could not connect to {url}. The connection was refused or the host is down. Check the API URL and that the server is running.",
+                        url=active_base_url,
+                    )
+                ) from exc
 
             step_text = "".join(content_buf).strip()
             parsed_calls: list[dict[str, Any]] = []
@@ -792,6 +851,7 @@ async def run_qwen_agent(
                     permission_mode=permission_mode,
                     request_approval=request_approval,
                     allowed_dirs=effective_dirs,
+                    library_dir=library_dir,
                 )
                 await on_event(
                     "tool_result",

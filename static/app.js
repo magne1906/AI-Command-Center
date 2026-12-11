@@ -590,7 +590,7 @@ function renderBoard() {
         </div>
         <div class="card-title">${escapeHtml(t.title)}</div>
         ${t.description ? `<div class="card-desc">${escapeHtml(t.description)}</div>` : ""}
-        ${t.blocked_reason ? `<div class="card-alert">⚠ ${escapeHtml(t.blocked_reason)}</div>` : ""}
+        ${t.blocked_reason ? `<div class="card-alert">⚠ ${escapeHtml(tr(t.blocked_reason))}</div>` : ""}
         <div class="card-footer">
           <span>${escapeHtml(ag ? getRoleLabel(ag.role) : tr("No agent"))}</span>
           <span>${extrasBadge}${permIcon} 💬 ${t.message_count || 0}</span>
@@ -767,6 +767,26 @@ function syncDrawerHeader() {
     .map((id) => viewSkill(state.skills.find((s) => s.id === id) || { id }).name)
     .filter(Boolean);
 
+  const permNote = document.getElementById("permEnforceNote");
+  if (permNote) {
+    const engineId = ag ? ag.engine : "";
+    const catalog = state.engineCatalog || [];
+    const entry = catalog.find((item) => item.id === engineId);
+    const enforced = !entry || entry.read_only_enforced !== "0";
+    const mode = t.permission_mode || "ask_approval";
+    if (mode === "read_only" && !enforced) {
+      permNote.textContent = tr("Read only is not enforced by this CLI. The board reverts file edits in the working folders afterwards. Shell and network side effects are not blocked.");
+    } else if (mode === "read_only") {
+      permNote.textContent = tr("Read only is enforced by this engine.");
+    } else if (mode === "ask_approval" && engineId && engineId !== "qwen" && engineId !== "openai_api") {
+      permNote.textContent = tr("Ask mode snapshots the working folders and shows the diff before changes are kept.");
+    } else if (mode === "ask_approval") {
+      permNote.textContent = tr("Ask mode waits for approval on each file edit or command.");
+    } else {
+      permNote.textContent = "";
+    }
+  }
+
   const summaryBar = document.getElementById("drawerScopeSummary");
   summaryBar.innerHTML = `
     <span>📁 <b>${tr("Folders:")}</b> ${escapeHtml(activeDirs.join(", "))}</span>
@@ -794,7 +814,12 @@ function syncDrawerHeader() {
     ag?.skill_ids || []
   );
 
-  document.getElementById("btnStopRun").style.display = running ? "inline-flex" : "none";
+  const waiting = t.status === "waiting_approval";
+  document.getElementById("btnStopRun").style.display = running || waiting ? "inline-flex" : "none";
+  const runBtn = document.getElementById("btnSendRun");
+  if (runBtn) {
+    runBtn.textContent = !running && t.blocked_reason ? tr("Retry") : tr("Run agent");
+  }
   document.getElementById("btnSendRun").disabled = running;
   document.getElementById("runStateLabel").textContent = running
     ? tr("● The agent is working...")
@@ -1656,6 +1681,8 @@ async function openSettingsModal() {
   document.getElementById("setCodexBin").value = s.codex_bin || "";
   const langSelect = document.getElementById("setUiLanguage");
   if (langSelect) langSelect.value = document.documentElement.dataset.langChoice || "auto";
+  const trustLan = document.getElementById("setTrustLan");
+  if (trustLan) trustLan.checked = s.trust_lan === true || s.trust_lan === "1" || s.trust_lan === 1;
 
   document.getElementById("settingsModal").classList.add("open");
   refreshDiagnostics();
@@ -1768,6 +1795,15 @@ async function copyTextValue(val) {
   } catch (_) {}
 }
 
+async function saveTrustLan(checked) {
+  await api("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify({ trust_lan: checked ? "1" : "0" }),
+  });
+  if (state.bootstrapSettings) state.bootstrapSettings.trust_lan = checked ? "1" : "0";
+  await refreshRemoteAccessInfo();
+}
+
 async function saveSettings() {
   const payload = {
     lm_studio_url: document.getElementById("setLmUrl").value.trim(),
@@ -1776,6 +1812,7 @@ async function saveSettings() {
     cursor_agent_bin: document.getElementById("setCursorBin").value.trim(),
     claude_bin: document.getElementById("setClaudeBin").value.trim(),
     codex_bin: document.getElementById("setCodexBin").value.trim(),
+    trust_lan: document.getElementById("setTrustLan") && document.getElementById("setTrustLan").checked ? "1" : "0",
   };
   await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
   Object.assign(state.bootstrapSettings, payload);
