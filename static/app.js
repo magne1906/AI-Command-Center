@@ -639,6 +639,24 @@ function renderBoard() {
 }
 
 /* Folder & Skill Chips Helpers */
+function displayWorkFolder(dir) {
+  if (!dir) return dir;
+  const norm = (value) => String(value).replace(/\\/g, "/").replace(/\/+$/, "");
+  const target = norm(dir);
+  const roots = (state.projects || [])
+    .map((project) => project.path)
+    .filter(Boolean)
+    .sort((a, b) => norm(b).length - norm(a).length);
+  for (const root of roots) {
+    const base = norm(root);
+    if (target.toLowerCase() === base.toLowerCase()) return tr("Project root");
+    if (target.toLowerCase().startsWith(base.toLowerCase() + "/")) {
+      return target.slice(base.length + 1);
+    }
+  }
+  return dir;
+}
+
 function renderFolderChips(containerId, dirs, onRemove) {
   const wrap = document.getElementById(containerId);
   if (!wrap) return;
@@ -650,7 +668,8 @@ function renderFolderChips(containerId, dirs, onRemove) {
   dirs.forEach((dir, idx) => {
     const chip = document.createElement("span");
     chip.className = "folder-chip";
-    chip.innerHTML = `<span>📁 ${escapeHtml(dir)}</span><button type="button" title="${tr("Remove folder")}">✕</button>`;
+    const label = displayWorkFolder(dir);
+    chip.innerHTML = `<span title="${escapeHtml(dir)}">📁 ${escapeHtml(label)}</span><button type="button" title="${tr("Remove folder")}">✕</button>`;
     chip.querySelector("button").onclick = () => onRemove(idx);
     wrap.appendChild(chip);
   });
@@ -693,7 +712,10 @@ async function loadFsDirs(targetPath = "") {
   const listEl = document.getElementById("fsDirsList");
   listEl.innerHTML = `<div style="padding:12px; color:var(--text-muted);">${tr("Loading folders...")}</div>`;
   try {
-    const data = await api(`/api/fs/dirs?path=${encodeURIComponent(targetPath || "")}`);
+    const showHidden = Boolean(document.getElementById("fsShowHidden")?.checked);
+    const data = await api(
+      `/api/fs/dirs?path=${encodeURIComponent(targetPath || "")}&show_hidden=${showHidden ? "1" : "0"}`
+    );
     document.getElementById("fsCurrentPath").value = data.current || "";
     fsParentPath = data.parent || "";
     document.getElementById("fsBtnUp").disabled = !fsParentPath;
@@ -711,7 +733,10 @@ async function loadFsDirs(targetPath = "") {
 
     listEl.innerHTML = "";
     if (!data.dirs || !data.dirs.length) {
-      listEl.innerHTML = `<div style="padding:14px; color:var(--text-dim); text-align:center;">${tr("No subfolders. Use “Use this folder” below.")}</div>`;
+      const hiddenNote = !showHidden && data.hidden_omitted
+        ? `<div style="color:var(--text-dim); font-size:12px;">${tr("Hidden folders are hidden. Turn on Show hidden to see them.")}</div>`
+        : "";
+      listEl.innerHTML = `<div style="padding:14px; color:var(--text-dim); text-align:center;">${tr("No subfolders. Use “Use this folder” below.")}${hiddenNote}</div>`;
       return;
     }
 
@@ -736,6 +761,28 @@ async function loadFsDirs(targetPath = "") {
 
 function navigateFsUp() {
   if (fsParentPath) loadFsDirs(fsParentPath);
+}
+
+async function createFsFolder() {
+  const input = document.getElementById("fsNewFolderName");
+  const errorEl = document.getElementById("fsNewFolderError");
+  const name = (input?.value || "").trim();
+  const parent = document.getElementById("fsCurrentPath").value.trim();
+  if (errorEl) errorEl.textContent = "";
+  if (!name) {
+    if (errorEl) errorEl.textContent = tr("Enter a folder name.");
+    return;
+  }
+  try {
+    const created = await api("/api/fs/mkdir", {
+      method: "POST",
+      body: JSON.stringify({ parent, name }),
+    });
+    if (input) input.value = "";
+    await loadFsDirs(created.path);
+  } catch (err) {
+    if (errorEl) errorEl.textContent = err.message;
+  }
 }
 
 function confirmFsCurrentFolder() {
@@ -824,7 +871,7 @@ function syncDrawerHeader() {
 
   const summaryBar = document.getElementById("drawerScopeSummary");
   summaryBar.innerHTML = `
-    <span>📁 <b>${tr("Folders:")}</b> ${escapeHtml(activeDirs.join(", "))}</span>
+    <span>📁 <b>${tr("Folders:")}</b> ${escapeHtml(activeDirs.map(displayWorkFolder).join(", "))}</span>
     ${activeSkillNames.length ? `<span>· 🧩 <b>${tr("Skills:")}</b> ${escapeHtml(activeSkillNames.join(", "))}</span>` : ""}
     <button class="btn btn-sm btn-ghost" style="padding:2px 7px; margin-left:auto;" onclick="switchDrawerTab('details')">${tr("Change folders / skills")}</button>
   `;

@@ -139,6 +139,13 @@ html, body {
   white-space: nowrap;
 }
 
+.field-help {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
 .project-item:hover {
   background: var(--bg-surface);
   color: var(--text-main);
