@@ -89,11 +89,22 @@ async function api(path, options = {}) {
   const resp = await fetch(path, opts);
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`;
+    let code = "";
+    let path = "";
     try {
       const err = await resp.json();
-      detail = err.detail || err.error || detail;
+      if (err && typeof err.detail === "object" && err.detail) {
+        detail = err.detail.message || detail;
+        code = err.detail.code || "";
+        path = err.detail.path || "";
+      } else {
+        detail = err.detail || err.error || detail;
+      }
     } catch (_) {}
-    throw new Error(detail);
+    const error = new Error(detail);
+    error.code = code;
+    error.path = path;
+    throw error;
   }
   return resp.json();
 }
@@ -453,9 +464,11 @@ function renderProjects() {
     const div = document.createElement("div");
     div.className = "project-item" + (p.id === state.activeProjectId ? " active" : "");
     div.onclick = () => selectProject(p.id);
+    if (p.folder_missing) div.classList.add("folder-missing");
     div.innerHTML = `
       <span class="project-dot" style="background:${escapeHtml(p.color || "#6366f1")}"></span>
       <span class="project-name" title="${escapeHtml(p.path)}">${escapeHtml(p.name)}</span>
+      ${p.folder_missing ? `<span class="missing-flag" title="${tr("Folder missing")}">⚠</span>` : ""}
       <span class="badge-count">${p.task_count || 0}</span>
     `;
     list.appendChild(div);
@@ -463,7 +476,12 @@ function renderProjects() {
 
   const active = state.projects.find((p) => p.id === state.activeProjectId);
   document.getElementById("activeProjectName").textContent = active ? active.name : tr("No project selected");
-  document.getElementById("activeProjectPath").textContent = active ? active.path : "";
+  const pathEl = document.getElementById("activeProjectPath");
+  if (active && active.folder_missing) {
+    pathEl.innerHTML = `<span class="missing-flag">⚠ ${escapeHtml(tr("Folder missing"))}</span> ${escapeHtml(active.path)} <button type="button" class="btn btn-sm" onclick="openGitModal()">${escapeHtml(tr("Choose another folder"))}</button>`;
+  } else {
+    pathEl.textContent = active ? active.path : "";
+  }
 }
 
 async function selectProject(projectId) {
@@ -520,6 +538,13 @@ function setEngineFilter(engine) {
 function renderBoard() {
   const board = document.getElementById("boardContainer");
   board.innerHTML = "";
+  const active = state.projects.find((p) => p.id === state.activeProjectId);
+  if (active && active.folder_missing) {
+    const banner = document.createElement("div");
+    banner.className = "update-banner";
+    banner.innerHTML = `<span>⚠ ${escapeHtml(tr("The project folder is missing. Pick the folder it moved to."))}</span><button type="button" class="btn btn-sm btn-primary" onclick="openGitModal()">${escapeHtml(tr("Choose another folder"))}</button>`;
+    board.appendChild(banner);
+  }
 
   const filtered = state.tasks.filter((t) => {
     const ag = getAgentById(t.agent_id);
@@ -588,10 +613,15 @@ function renderBoard() {
       const extrasBadge =
         (dirsCount ? `📁${dirsCount} ` : "") + (skillsCount ? `🧩${skillsCount} ` : "");
 
+      const activeProject = state.projects.find((p) => p.id === state.activeProjectId);
+      const missingBadge = activeProject && activeProject.folder_missing
+        ? `<span class="missing-flag" title="${tr("Folder missing")}">⚠</span>`
+        : "";
       card.innerHTML = `
         <div class="card-top">
           <span class="engine-tag engine-${engine}">${engineText}</span>
           <span class="priority-tag prio-${t.priority}">${prioLabel}</span>
+          ${missingBadge}
         </div>
         <div class="card-title">${escapeHtml(t.title)}</div>
         ${t.description ? `<div class="card-desc">${escapeHtml(t.description)}</div>` : ""}
@@ -1000,6 +1030,10 @@ async function sendAndRunTask() {
     state.activeTaskDetail.is_running = false;
     syncDrawerHeader();
     renderChatFeed();
+    if (err.code === "folder_missing") {
+      openGitModal();
+      return;
+    }
     alert(tr("Could not start:") + " " + err.message);
   }
 }
@@ -1199,6 +1233,11 @@ async function openGitModal() {
   body.innerHTML = tr("Reading git status...");
   try {
     const info = await api(`/api/projects/${state.activeProjectId}/git`);
+    if (info.folder_missing) {
+      body.innerHTML = `<div style="color:var(--warn); margin-bottom:12px;">${escapeHtml(info.error || tr("Folder not found: {path}").replace("{path}", ""))}</div>`;
+      await renderRelocatePanel(body);
+      return;
+    }
     if (!info.is_git) {
       body.innerHTML = `<div style="color:var(--warn);">${escapeHtml(info.error || tr("This project folder is not a Git repository."))}</div>`;
       return;
@@ -1227,7 +1266,104 @@ async function openGitModal() {
     `;
   } catch (err) {
     body.innerHTML = `<div style="color:var(--danger);">${tr("Error:")} ${escapeHtml(err.message)}</div>`;
+    if (err.code === "folder_missing") await renderRelocatePanel(body);
   }
+}
+
+async function renderRelocatePanel(container) {
+  const project = state.projects.find((p) => p.id === state.activeProjectId);
+  const wrap = document.createElement("div");
+  wrap.className = "relocate-panel";
+  let suggestions = [];
+  try {
+    const hints = await api(`/api/projects/${state.activeProjectId}/folder-suggestions`);
+    suggestions = hints.suggestions || [];
+  } catch (_) {}
+  const suggestionHtml = suggestions.length
+    ? `<div class="form-group"><label>${tr("Suggestions")}</label><div class="chips-wrap" id="relocateSuggestions"></div></div>`
+    : "";
+  wrap.innerHTML = `
+    <p style="margin-top:0;">${tr("The project folder is missing. Pick the folder it moved to.")}</p>
+    ${suggestionHtml}
+    <div class="form-group">
+      <label>${tr("Type a folder path")}</label>
+      <div class="row-inline">
+        <input type="text" id="relocatePathInput" style="flex:1;" value="" placeholder="${escapeHtml(project ? project.path : "")}" />
+        <button type="button" class="btn btn-sm" id="relocateBrowseBtn">${tr("Browse on this computer")}</button>
+      </div>
+    </div>
+    <div id="relocatePreview"></div>
+    <div class="row-inline">
+      <button type="button" class="btn btn-primary" id="relocateCheckBtn">${tr("Check this folder")}</button>
+    </div>
+  `;
+  container.appendChild(wrap);
+  const input = wrap.querySelector("#relocatePathInput");
+  suggestions.forEach((item) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-sm";
+    btn.textContent = item.path;
+    btn.title = item.reason || "";
+    btn.onclick = () => {
+      input.value = item.path;
+    };
+    wrap.querySelector("#relocateSuggestions").appendChild(btn);
+  });
+  wrap.querySelector("#relocateBrowseBtn").onclick = () => browseNativeFolder(input);
+  wrap.querySelector("#relocateCheckBtn").onclick = () => previewRelocate(input.value.trim(), wrap.querySelector("#relocatePreview"));
+}
+
+async function browseNativeFolder(input) {
+  try {
+    const result = await api("/api/fs/pick-folder", { method: "POST" });
+    if (!result.cancelled && result.path) input.value = result.path;
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function previewRelocate(path, previewEl) {
+  if (!path) {
+    previewEl.innerHTML = `<div style="color:var(--warn);">${tr("Enter a folder path.")}</div>`;
+    return;
+  }
+  try {
+    const plan = await api(`/api/projects/${state.activeProjectId}/relocate`, {
+      method: "POST",
+      body: JSON.stringify({ path, apply: false }),
+    });
+    const note = plan.update_count
+      ? tr("{count} work folders inside the old path will be updated.").replace("{count}", String(plan.update_count))
+      : tr("No work folders need to move. The project path will change.");
+    const lines = (plan.changes || [])
+      .flatMap((change) => change.paths || [])
+      .map((pair) => `<div><code>${escapeHtml(pair.from)}</code> → <code>${escapeHtml(pair.to)}</code></div>`)
+      .join("");
+    previewEl.innerHTML = `
+      <div style="margin:10px 0;">${escapeHtml(note)}</div>
+      <div style="font-size:12px; max-height:140px; overflow:auto;">${lines}</div>
+      <button type="button" class="btn btn-primary" id="relocateApplyBtn">${tr("Move the project here")}</button>
+    `;
+    previewEl.querySelector("#relocateApplyBtn").onclick = () => applyRelocate(path);
+  } catch (err) {
+    previewEl.innerHTML = `<div style="color:var(--danger);">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function applyRelocate(path) {
+  const plan = await api(`/api/projects/${state.activeProjectId}/relocate`, {
+    method: "POST",
+    body: JSON.stringify({ path, apply: true }),
+  });
+  if (plan.project) {
+    const idx = state.projects.findIndex((p) => p.id === plan.project.id);
+    if (idx >= 0) state.projects[idx] = plan.project;
+    else state.projects.push(plan.project);
+  }
+  renderProjects();
+  await loadTasks();
+  await openGitModal();
 }
 
 /* Modal: Skills Manager */
@@ -1972,6 +2108,10 @@ async function openExternal(action) {
       body: JSON.stringify({ action }),
     });
   } catch (err) {
+    if (err.code === "folder_missing") {
+      openGitModal();
+      return;
+    }
     alert(tr("Could not open:") + " " + err.message);
   }
 }

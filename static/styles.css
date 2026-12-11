@@ -129,6 +129,16 @@ html, body {
   transition: all 0.15s ease;
 }
 
+.project-item.folder-missing {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.missing-flag {
+  color: #fbbf24;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .project-item:hover {
   background: var(--bg-surface);
   color: var(--text-main);

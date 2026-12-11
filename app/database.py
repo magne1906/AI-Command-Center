@@ -331,6 +331,7 @@ class Database:
     def _deserialize_project(row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)
         d["extra_dirs"] = _loads_list(d.pop("extra_dirs_json", "[]"))
+        d["folder_missing"] = not Path(d.get("path") or "").is_dir()
         return d
 
     def list_projects(self) -> list[dict[str, Any]]:
@@ -390,6 +391,49 @@ class Database:
             conn.execute(f"UPDATE projects SET {cols} WHERE id = ?", vals)
             conn.commit()
         return self.get_project(project_id)
+
+    def relocate_project(self, project_id: str, new_path: str, apply: bool) -> Optional[dict[str, Any]]:
+        from .i18n import tr
+        from .relocate import build_relocate_plan, validate_directory
+
+        project = self.get_project(project_id)
+        if not project:
+            return None
+        target = validate_directory(new_path)
+        resolved = str(target)
+        same = project["path"] == resolved
+        old = Path(project["path"])
+        try:
+            same = same or (old.exists() and old.resolve() == target)
+        except OSError:
+            pass
+        if same:
+            raise ValueError(tr("That is already the project folder."))
+        plan = build_relocate_plan(
+            project["path"],
+            resolved,
+            self.list_tasks(project_id),
+            self.list_agents(mask_secret=True),
+            list(project.get("extra_dirs") or []),
+        )
+        plan["apply"] = apply
+        if not apply:
+            return plan
+        self.update_project(project_id, {"path": resolved, "extra_dirs": plan["extra_dirs"]})
+        for item in plan["task_updates"]:
+            self._set_work_dirs("tasks", item["id"], item["work_dirs"])
+        for item in plan["agent_updates"]:
+            self._set_work_dirs("agents", item["id"], item["work_dirs"])
+        plan["project"] = self.get_project(project_id)
+        return plan
+
+    def _set_work_dirs(self, table: str, row_id: str, dirs: list[str]) -> None:
+        if table not in ("tasks", "agents"):
+            return
+        payload = json.dumps(dirs, ensure_ascii=False)
+        with self._lock, self._connect() as conn:
+            conn.execute(f"UPDATE {table} SET work_dirs_json = ? WHERE id = ?", (payload, row_id))
+            conn.commit()
 
     def delete_project(self, project_id: str) -> bool:
         with self._lock, self._connect() as conn:
