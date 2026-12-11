@@ -299,6 +299,17 @@ button {
   overflow: hidden;
 }
 
+.update-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  background: rgba(99, 102, 241, 0.16);
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
 .topbar {
   display: flex;
   align-items: center;

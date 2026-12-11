@@ -150,6 +150,20 @@ Secrets are not hard-coded. An empty value means "find the binary on this machin
 | `AGY_BIN`, `CURSOR_AGENT_BIN`, `CURSOR_BIN`, `CLAUDE_BIN`, `CODEX_BIN`, `LMS_BIN` | Explicit path to a program |
 | `ANTIGRAVITY_LS_ADDRESS`, `ANTIGRAVITY_CSRF_TOKEN` | Optional bridge to ConversationService |
 
+## Updates
+
+Settings has **Updates**. The version comes from `app/version.py`. A git checkout also shows the short commit.
+
+**Check automatically** is on by default. The board checks on startup and every 6 hours. You can change the interval.
+
+**Install automatically** is off by default. A git checkout runs `git fetch` (that is the download) and then waits. Press **Install update** to fast-forward. If you turn **Install automatically** on, the board applies the update only when no agent is running.
+
+A git checkout updates with `git fetch` and `git merge --ff-only` onto the configured branch (`main`). It refuses when tracked files have uncommitted changes, or when history has diverged. It does not stash, reset, or delete your commits. Untracked files are left alone. The checkout has to already be on that branch.
+
+A folder that is not a git checkout (a zip install) downloads the latest GitHub Release, or the zip of `main` if there is no release. For a private repository, put a GitHub token in Settings. Git checkouts use the git credentials already on the computer instead. Applying the zip replaces program files and leaves `data/` untouched (the database and `data/library`). The previous program files are copied to `data/updates/backup` so **Restore previous version** can put them back.
+
+Nothing is installed while an agent run is in progress. After a successful install, if `requirements.txt` changed, the board runs `pip install -r requirements.txt` and starts `main.py` again on the same port. The page reconnects and shows **Updated to …** with the commit subjects or the release notes.
+
 ## What stays out of git
 
 `data/` (including `data/library/` and the database), `.env` files, keys, and stray logs are not committed. One-off scratch scripts named `_*` in the repo root are ignored too. The database holds your project paths, agent keys, and the remote-access key. Do not copy it into the repository or send it to anyone. After you pull this version, restart the board so the library migration runs. If old `_*` scratch files are still on disk, you can delete them locally. On a phone, open the QR code from Settings again so it picks up the access key.

@@ -174,6 +174,7 @@ async function initApp() {
   await loadTasks();
   refreshDiagnostics();
   connectWebSocket();
+  refreshUpdateStatus();
   if (!state.bootstrapSettings.setup_complete) {
     await openSetupWizard(true);
   }
@@ -205,6 +206,8 @@ function connectWebSocket() {
   ws.onopen = () => {
     ind.textContent = tr("● Online");
     ind.style.color = "var(--success)";
+    if (state.updatesLoaded) refreshUpdateStatus();
+    state.updatesLoaded = true;
   };
 
   ws.onclose = () => {
@@ -293,6 +296,8 @@ function handleWsEvent(type, data) {
       syncDrawerHeader();
       renderChatFeed();
     }
+  } else if (type === "update_status") {
+    renderUpdateStatus(data);
   }
 }
 
@@ -1670,6 +1675,144 @@ async function removeAgent(agentId) {
 /* Modal: Settings, QR & Internet Tunnel */
 let remoteAccessData = null;
 
+let updateInfo = null;
+
+function updateCodeText(info) {
+  const code = info && info.code;
+  if (code === "dirty") return tr("This folder has uncommitted changes to tracked files. Commit or stash them, then update. The board will not discard your changes.");
+  if (code === "diverged") return tr("History has diverged from {branch}. Fast-forward only. The board will not merge or discard local commits.").replace("{branch}", info.branch || "main");
+  if (code === "busy") return tr("An agent is still running. The update waits until the run finishes.");
+  if (code === "auth") return tr("GitHub rejected the token (HTTP 401). Add a token in Settings for a private repository.");
+  if (code === "network") return tr("No network connection. Check the internet and try again.");
+  if (code === "wrong_branch") return info.message || tr("Updates fast-forward only the configured branch and will not switch branches.");
+  if (code === "available") return tr("An update is available.");
+  if (code === "up_to_date") return tr("Already up to date ({version}).").replace("{version}", info.version || "");
+  if (info && info.notice && info.notice.version) return tr("Updated to {version}.").replace("{version}", info.notice.version);
+  return (info && info.message) || "";
+}
+
+function renderUpdateStatus(info) {
+  updateInfo = info || null;
+  if (!info) return;
+  const versionEl = document.getElementById("updateVersion");
+  if (versionEl) {
+    versionEl.textContent = info.commit ? `${info.version} (${info.commit})` : info.version || "—";
+  }
+  const last = document.getElementById("updateLastCheck");
+  if (last) {
+    if (info.last_check) {
+      const when = new Date(info.last_check);
+      last.textContent = Number.isNaN(when.getTime()) ? info.last_check : when.toLocaleString();
+    } else {
+      last.textContent = tr("Never checked");
+    }
+  }
+  const autoCheck = document.getElementById("setUpdateAutoCheck");
+  if (autoCheck) autoCheck.checked = info.auto_check !== false;
+  const autoInstall = document.getElementById("setUpdateAutoInstall");
+  if (autoInstall) autoInstall.checked = Boolean(info.auto_install);
+  const hours = document.getElementById("setUpdateHours");
+  if (hours && info.interval_hours) hours.value = String(info.interval_hours);
+  const token = document.getElementById("setGithubToken");
+  if (token && info.has_github_token && !token.value) token.placeholder = tr("Token saved (leave blank to keep it)");
+  const message = document.getElementById("updateMessage");
+  if (message) message.textContent = updateCodeText(info);
+  const log = document.getElementById("updateChangelog");
+  const lines = (info.notice && info.notice.changelog) || info.changelog || [];
+  if (log) {
+    log.style.display = lines.length ? "block" : "none";
+    log.textContent = lines.join("\n");
+  }
+  const installBtn = document.getElementById("btnInstallUpdate");
+  if (installBtn) installBtn.style.display = info.available ? "inline-flex" : "none";
+  const rollbackBtn = document.getElementById("btnRollbackUpdate");
+  if (rollbackBtn) rollbackBtn.style.display = info.backup_available ? "inline-flex" : "none";
+  renderUpdateBanner(info);
+}
+
+function renderUpdateBanner(info) {
+  const banner = document.getElementById("updateBanner");
+  if (!banner) return;
+  if (info.notice && info.notice.version) {
+    const lines = (info.notice.changelog || []).slice(0, 6).join(" · ");
+    banner.style.display = "flex";
+    banner.innerHTML = `<span>${escapeHtml(tr("Updated to {version}.").replace("{version}", info.notice.version))}${lines ? " — " + escapeHtml(lines) : ""}</span><button class="btn btn-sm" type="button" onclick="dismissUpdateNotice()">${escapeHtml(tr("Dismiss"))}</button>`;
+    return;
+  }
+  if (info.available || info.code === "dirty" || info.code === "busy") {
+    banner.style.display = "flex";
+    const label = info.code === "busy"
+      ? tr("Update ready. It will install when the board is idle.")
+      : info.code === "dirty"
+      ? tr("This folder has uncommitted changes to tracked files. Commit or stash them, then update. The board will not discard your changes.")
+      : tr("An update is available.");
+    banner.innerHTML = `<span>${escapeHtml(label)}</span><button class="btn btn-sm btn-primary" type="button" onclick="installUpdate()">${escapeHtml(tr("Install update"))}</button>`;
+    return;
+  }
+  banner.style.display = "none";
+  banner.innerHTML = "";
+}
+
+async function refreshUpdateStatus() {
+  try {
+    renderUpdateStatus(await api("/api/updates"));
+  } catch (_) {}
+}
+
+async function saveUpdatePrefs() {
+  const body = {
+    auto_check: document.getElementById("setUpdateAutoCheck").checked,
+    auto_install: document.getElementById("setUpdateAutoInstall").checked,
+    interval_hours: Number(document.getElementById("setUpdateHours").value || 6),
+  };
+  const token = document.getElementById("setGithubToken").value.trim();
+  if (token) body.github_token = token;
+  const info = await api("/api/updates/settings", { method: "PUT", body: JSON.stringify(body) });
+  document.getElementById("setGithubToken").value = "";
+  renderUpdateStatus(info);
+}
+
+async function checkForUpdates() {
+  const btn = document.getElementById("btnCheckUpdates");
+  if (btn) btn.disabled = true;
+  const message = document.getElementById("updateMessage");
+  if (message) message.textContent = tr("Checking for updates...");
+  try {
+    await saveUpdatePrefs();
+    renderUpdateStatus(await api("/api/updates/check", { method: "POST" }));
+  } catch (err) {
+    if (message) message.textContent = tr("Could not check for updates: {error}").replace("{error}", err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function installUpdate() {
+  const message = document.getElementById("updateMessage");
+  if (message) message.textContent = tr("Installing update...");
+  try {
+    const info = await api("/api/updates/install", { method: "POST", body: JSON.stringify({ restart: true }) });
+    renderUpdateStatus(info);
+    if (info.restarting && message) message.textContent = tr("The board will restart.");
+  } catch (err) {
+    if (message) message.textContent = err.message;
+  }
+}
+
+async function rollbackUpdate() {
+  try {
+    const info = await api("/api/updates/rollback", { method: "POST", body: JSON.stringify({ restart: true }) });
+    renderUpdateStatus(info);
+  } catch (err) {
+    const message = document.getElementById("updateMessage");
+    if (message) message.textContent = err.message;
+  }
+}
+
+async function dismissUpdateNotice() {
+  renderUpdateStatus(await api("/api/updates/dismiss", { method: "POST" }));
+}
+
 async function openSettingsModal() {
   toggleMobileSidebar(false);
   const s = state.bootstrapSettings;
@@ -1687,6 +1830,7 @@ async function openSettingsModal() {
   document.getElementById("settingsModal").classList.add("open");
   refreshDiagnostics();
   await refreshRemoteAccessInfo();
+  await refreshUpdateStatus();
 }
 
 async function refreshRemoteAccessInfo() {

@@ -12,6 +12,7 @@ import uvicorn
 
 from app.config import AppSettings
 from app.server import create_app
+from app.version import VERSION
 
 
 def find_existing_instance(start_port: int = 8765) -> Optional[str]:
@@ -61,11 +62,11 @@ def main() -> None:
             return
 
     port = args.port if args.port > 0 else find_free_port(settings.port, args.host)
-    app = create_app()
+    app = create_app(auto_updates=True)
     app.state.settings.port = port
 
     url = f"http://127.0.0.1:{port}"
-    print(f"\n  AI Command Center is running: {url}", flush=True)
+    print(f"\n  AI Command Center {VERSION} is running: {url}", flush=True)
     if args.open:
         Timer(1.2, lambda: webbrowser.open(url)).start()
 

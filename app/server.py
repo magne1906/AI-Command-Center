@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 import subprocess
 from pathlib import Path
@@ -16,6 +17,15 @@ from pydantic import BaseModel, Field
 from .access_control import requires_access_key
 from .config import INSTALL_ENGINES, STATIC_DIR, AppSettings, get_lan_ips, read_install_choice
 from .project_guides import publish_project_guides
+from .updater import (
+    UpdateError,
+    check_for_updates,
+    install_root_of,
+    install_update,
+    public_status,
+    rollback_update,
+    update_supervisor,
+)
 from .database import Database, parse_skill_markdown
 from .git_tools import get_git_overview, launch_external_action
 from .i18n import current_lang, overlay_for_client, resolve_lang, tr
@@ -168,6 +178,18 @@ class TokenLoginRequest(BaseModel):
     token: str
 
 
+class UpdatePrefs(BaseModel):
+    auto_check: Optional[bool] = None
+    auto_install: Optional[bool] = None
+    interval_hours: Optional[int] = None
+    branch: Optional[str] = None
+    github_token: Optional[str] = None
+
+
+class UpdateInstall(BaseModel):
+    restart: bool = True
+
+
 def _trust_lan_enabled(db: Any) -> bool:
     raw = db.get_settings_dict().get("trust_lan", "").strip().lower()
     return raw in {"1", "true", "yes", "on"}
@@ -219,7 +241,12 @@ def _render_remote_login_html() -> str:
     return html.replace('lang="en"', f'lang="{lang}"', 1)
 
 
-def create_app(db_path: Optional[Path] = None) -> FastAPI:
+async def _exit_after_response() -> None:
+    await asyncio.sleep(0.5)
+    os._exit(0)
+
+
+def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> FastAPI:
     settings = AppSettings()
     db = Database(db_path) if db_path else Database()
     manager = RunManager(db, settings)
@@ -822,6 +849,84 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         if not resolved:
             raise HTTPException(status_code=404, detail=tr("Approval request not found"))
         return resolved
+
+    def _update_root() -> Path:
+        return install_root_of(app)
+
+    @app.get("/api/updates")
+    async def updates_status() -> dict[str, Any]:
+        return public_status(db, _update_root())
+
+    @app.put("/api/updates/settings")
+    async def save_update_settings(body: UpdatePrefs) -> dict[str, Any]:
+        values: dict[str, str] = {}
+        if body.auto_check is not None:
+            values["update_auto_check"] = "1" if body.auto_check else "0"
+        if body.auto_install is not None:
+            values["update_auto_install"] = "1" if body.auto_install else "0"
+        if body.interval_hours is not None:
+            values["update_interval_hours"] = str(max(1, min(168, int(body.interval_hours))))
+        if body.branch is not None and body.branch.strip():
+            values["update_branch"] = body.branch.strip()
+        if body.github_token is not None and body.github_token != "***":
+            values["github_token"] = body.github_token.strip()
+        if values:
+            db.set_settings(values)
+        return public_status(db, _update_root())
+
+    @app.post("/api/updates/check")
+    async def updates_check() -> dict[str, Any]:
+        status = await asyncio.to_thread(check_for_updates, db, _update_root())
+        await manager.broadcast("update_status", status)
+        return status
+
+    @app.post("/api/updates/install")
+    async def updates_install(body: UpdateInstall) -> dict[str, Any]:
+        try:
+            status = await asyncio.to_thread(
+                install_update,
+                db,
+                _update_root(),
+                busy=manager.has_active_runs(),
+                host=settings.host,
+                port=int(settings.port),
+                restart=body.restart,
+            )
+        except UpdateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        await manager.broadcast("update_status", status)
+        if status.get("restarting"):
+            asyncio.create_task(_exit_after_response())
+        return status
+
+    @app.post("/api/updates/rollback")
+    async def updates_rollback(body: UpdateInstall) -> dict[str, Any]:
+        try:
+            status = await asyncio.to_thread(
+                rollback_update,
+                db,
+                _update_root(),
+                busy=manager.has_active_runs(),
+                host=settings.host,
+                port=int(settings.port),
+                restart=body.restart,
+            )
+        except UpdateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if status.get("restarting"):
+            asyncio.create_task(_exit_after_response())
+        return status
+
+    @app.post("/api/updates/dismiss")
+    async def updates_dismiss() -> dict[str, Any]:
+        db.set_settings({"update_notice": ""})
+        return public_status(db, _update_root())
+
+    if auto_updates:
+
+        @app.on_event("startup")
+        async def _start_update_checks() -> None:
+            app.state.update_task = asyncio.create_task(update_supervisor(app))
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:

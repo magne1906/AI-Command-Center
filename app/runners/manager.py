@@ -90,6 +90,9 @@ class RunManager:
     def is_task_running(self, task_id: str) -> bool:
         return task_id in self._active_runs
 
+    def has_active_runs(self) -> bool:
+        return bool(self._active_runs)
+
     async def get_diagnostics(self) -> dict[str, Any]:
         self.refresh_settings_from_db()
         lm_status = await fetch_lm_studio_models(self.settings.lm_studio_url, self.settings.lm_studio_api_key)
