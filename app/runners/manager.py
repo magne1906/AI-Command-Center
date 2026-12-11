@@ -241,9 +241,6 @@ class RunManager:
             raise ValueError(tr("The task's project was not found."))
 
         project_path = project["path"]
-        if not Path(project_path).is_dir():
-            raise ValueError(tr("Project folder does not exist: {path}", path=project_path))
-
         agent_id = override_agent_id or task.get("agent_id")
         if not agent_id:
             raise ValueError(tr("Assign an agent to the card before starting."))
@@ -257,6 +254,9 @@ class RunManager:
             task = self.db.update_task(task_id, {"agent_id": override_agent_id}) or task
 
         work_dirs = self._resolve_task_work_dirs(project, task, agent)
+        if not Path(project_path).is_dir() and not (task.get("work_dirs") or agent.get("work_dirs")):
+            raise ValueError(tr("Project folder does not exist: {path}", path=project_path))
+        effective_project_path = project_path if Path(project_path).is_dir() else work_dirs[0]
         skills_block = self._build_skills_block(task, agent)
 
         run_id = f"run-{uuid.uuid4().hex[:8]}"
@@ -342,7 +342,7 @@ class RunManager:
                         model=qwen_model,
                         system_prompt=reply_directive() + "\n\n" + (agent.get("system_prompt") or ""),
                         conversation_messages=qwen_msgs,
-                        project_path=project_path,
+                        project_path=effective_project_path,
                         work_dirs=work_dirs,
                         skills_block=skills_block,
                         permission_mode=perm_mode,
@@ -366,7 +366,7 @@ class RunManager:
                         cli_command=agent.get("cli_command", ""),
                         prompt=full_prompt,
                         task_title=task["title"],
-                        project_path=project_path,
+                        project_path=effective_project_path,
                         work_dirs=work_dirs,
                         permission_mode=perm_mode,
                         model=agent.get("model", ""),

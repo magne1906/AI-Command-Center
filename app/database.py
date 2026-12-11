@@ -215,8 +215,8 @@ class Database:
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO agents
-                    (id, name, engine, role, avatar_color, icon, model, permission_mode, system_prompt, extra_args, skill_ids_json, work_dirs_json, created_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '[]', ?)
+                    (id, name, engine, role, avatar_color, icon, model, permission_mode, system_prompt, extra_args, api_base_url, skill_ids_json, work_dirs_json, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, '[]', ?)
                     """,
                     (
                         preset["id"],
@@ -228,6 +228,7 @@ class Database:
                         preset["model"],
                         preset["permission_mode"],
                         preset["system_prompt"],
+                        preset.get("api_base_url", ""),
                         json.dumps(preset.get("skill_ids", []), ensure_ascii=False),
                         now,
                     ),

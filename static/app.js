@@ -969,6 +969,7 @@ async function sendAndRunTask() {
     delete state.liveStreams[state.activeTaskId];
     state.activeTaskDetail.is_running = false;
     syncDrawerHeader();
+    renderChatFeed();
     alert(tr("Could not start:") + " " + err.message);
   }
 }
@@ -1486,8 +1487,26 @@ async function probeAgentOpenAi() {
       if (!document.getElementById("newAgentModel").value.trim() && res.recommended) {
         document.getElementById("newAgentModel").value = res.recommended;
       }
-      msg.style.color = "#6ee7b7";
-      msg.textContent = `✓ ${tr("Connected")} (${res.url}). ${tr("Models available:")} ${models.length}`;
+      if (agentId) {
+        const patch = { api_base_url: res.url || url };
+        if (key && key !== "***KEEP***") patch.api_key = key;
+        const chosenModel = document.getElementById("newAgentModel").value.trim();
+        if (chosenModel) patch.model = chosenModel;
+        const updated = await api(`/api/agents/${agentId}`, {
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        });
+        const idx = state.agents.findIndex((a) => a.id === agentId);
+        if (idx >= 0) state.agents[idx] = updated;
+        if (updated.has_api_key) {
+          document.getElementById("newAgentApiKey").value = "***KEEP***";
+        }
+        msg.style.color = "#6ee7b7";
+        msg.textContent = `✓ ${tr("Connected and saved")} (${res.url}). ${tr("Models available:")} ${models.length}`;
+      } else {
+        msg.style.color = "#6ee7b7";
+        msg.textContent = `✓ ${tr("Connected")} (${res.url}). ${tr("Models available:")} ${models.length}`;
+      }
     } else {
       sel.style.display = "none";
       msg.style.color = "#fca5a5";
