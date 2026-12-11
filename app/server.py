@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import secrets
 import subprocess
 from pathlib import Path
@@ -13,7 +14,18 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .access_control import requires_access_key
 from .config import INSTALL_ENGINES, STATIC_DIR, AppSettings, get_lan_ips, read_install_choice
+from .project_guides import publish_project_guides
+from .updater import (
+    UpdateError,
+    check_for_updates,
+    install_root_of,
+    install_update,
+    public_status,
+    rollback_update,
+    update_supervisor,
+)
 from .database import Database, parse_skill_markdown
 from .git_tools import get_git_overview, launch_external_action
 from .i18n import current_lang, overlay_for_client, resolve_lang, tr
@@ -166,18 +178,21 @@ class TokenLoginRequest(BaseModel):
     token: str
 
 
-_LOCAL_HOST_PREFIXES = ("127.", "192.168.", "10.", "100.", "172.16.", "172.17.", "172.18.", "172.19.", "172.2", "172.30.", "172.31.")
+class UpdatePrefs(BaseModel):
+    auto_check: Optional[bool] = None
+    auto_install: Optional[bool] = None
+    interval_hours: Optional[int] = None
+    branch: Optional[str] = None
+    github_token: Optional[str] = None
 
 
-def _is_internet_proxied(headers: Any) -> bool:
-    if headers.get("cf-connecting-ip") or headers.get("x-forwarded-for"):
-        return True
-    host = (headers.get("host") or "").split(":")[0].strip().lower()
-    if not host or host in ("localhost", "testserver", "::1", "[::1]"):
-        return False
-    if host.startswith(_LOCAL_HOST_PREFIXES) or host.endswith(".local") or host.endswith(".test"):
-        return False
-    return True
+class UpdateInstall(BaseModel):
+    restart: bool = True
+
+
+def _trust_lan_enabled(db: Any) -> bool:
+    raw = db.get_settings_dict().get("trust_lan", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
 
 
 def _render_remote_login_html() -> str:
@@ -226,7 +241,12 @@ def _render_remote_login_html() -> str:
     return html.replace('lang="en"', f'lang="{lang}"', 1)
 
 
-def create_app(db_path: Optional[Path] = None) -> FastAPI:
+async def _exit_after_response() -> None:
+    await asyncio.sleep(0.5)
+    os._exit(0)
+
+
+def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> FastAPI:
     settings = AppSettings()
     db = Database(db_path) if db_path else Database()
     manager = RunManager(db, settings)
@@ -248,8 +268,13 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
 
     get_or_create_access_token()
 
-    def is_request_authorized(req_headers: Any, cookies: dict[str, str], query_token: str = "") -> bool:
-        if not _is_internet_proxied(req_headers):
+    def is_request_authorized(
+        req_headers: Any,
+        cookies: dict[str, str],
+        query_token: str = "",
+        client_host: str = "",
+    ) -> bool:
+        if not requires_access_key(client_host, req_headers, trust_lan=_trust_lan_enabled(db)):
             return True
         expected = get_or_create_access_token()
         provided = (
@@ -278,7 +303,8 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         q_token = request.query_params.get("token", "").strip()
 
         if path not in ("/api/auth/login", "/favicon.ico"):
-            if not is_request_authorized(request.headers, request.cookies, q_token):
+            client_host = request.client.host if request.client else ""
+            if not is_request_authorized(request.headers, request.cookies, q_token, client_host):
                 if path == "/":
                     return HTMLResponse(_render_remote_login_html(), status_code=401)
                 return JSONResponse({"detail": tr("An access key is required")}, status_code=401)
@@ -355,6 +381,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
                 "setup_complete": install["setup_complete"],
                 "enabled_engines": install["enabled_engines"],
                 "enabled_qwen_models": install["enabled_qwen_models"],
+                "trust_lan": _trust_lan_enabled(db),
             },
         }
 
@@ -433,7 +460,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         lan_ips = get_lan_ips()
         lan_entries = []
         for ip in lan_ips:
-            url = f"http://{ip}:{settings.port}"
+            url = f"http://{ip}:{settings.port}/?token={token}"
             is_vpn = ip.startswith("100.")
             lan_entries.append(
                 {
@@ -450,6 +477,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             "local_url": f"http://127.0.0.1:{settings.port}",
             "lan_entries": lan_entries,
             "access_token": token,
+            "trust_lan": _trust_lan_enabled(db),
             "tunnel": {
                 **t_status,
                 "auth_url": auth_url,
@@ -497,6 +525,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             "codex_bin",
             "antigravity_ls_address",
             "antigravity_csrf_token",
+            "trust_lan",
         }
         clean = {k: str(v) for k, v in payload.items() if k in allowed_keys}
         db.set_settings(clean)
@@ -561,6 +590,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         if not p.exists():
             raise HTTPException(status_code=400, detail=tr("Folder does not exist: {path}", path=body.path))
         proj = db.create_project(body.name, str(p.resolve()), body.description, body.color, body.extra_dirs)
+        publish_project_guides(proj["path"], db.db_path.parent)
         await manager.broadcast("project_created", {"project": proj})
         return proj
 
@@ -573,6 +603,8 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
                 raise HTTPException(status_code=400, detail=tr("Folder does not exist: {path}", path=fields["path"]))
             fields["path"] = str(p.resolve())
         updated = db.update_project(project_id, fields)
+        if updated and "path" in fields:
+            publish_project_guides(updated["path"], db.db_path.parent)
         if not updated:
             raise HTTPException(status_code=404, detail=tr("Project not found"))
         return updated
@@ -818,10 +850,89 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=tr("Approval request not found"))
         return resolved
 
+    def _update_root() -> Path:
+        return install_root_of(app)
+
+    @app.get("/api/updates")
+    async def updates_status() -> dict[str, Any]:
+        return public_status(db, _update_root())
+
+    @app.put("/api/updates/settings")
+    async def save_update_settings(body: UpdatePrefs) -> dict[str, Any]:
+        values: dict[str, str] = {}
+        if body.auto_check is not None:
+            values["update_auto_check"] = "1" if body.auto_check else "0"
+        if body.auto_install is not None:
+            values["update_auto_install"] = "1" if body.auto_install else "0"
+        if body.interval_hours is not None:
+            values["update_interval_hours"] = str(max(1, min(168, int(body.interval_hours))))
+        if body.branch is not None and body.branch.strip():
+            values["update_branch"] = body.branch.strip()
+        if body.github_token is not None and body.github_token != "***":
+            values["github_token"] = body.github_token.strip()
+        if values:
+            db.set_settings(values)
+        return public_status(db, _update_root())
+
+    @app.post("/api/updates/check")
+    async def updates_check() -> dict[str, Any]:
+        status = await asyncio.to_thread(check_for_updates, db, _update_root())
+        await manager.broadcast("update_status", status)
+        return status
+
+    @app.post("/api/updates/install")
+    async def updates_install(body: UpdateInstall) -> dict[str, Any]:
+        try:
+            status = await asyncio.to_thread(
+                install_update,
+                db,
+                _update_root(),
+                busy=manager.has_active_runs(),
+                host=settings.host,
+                port=int(settings.port),
+                restart=body.restart,
+            )
+        except UpdateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        await manager.broadcast("update_status", status)
+        if status.get("restarting"):
+            asyncio.create_task(_exit_after_response())
+        return status
+
+    @app.post("/api/updates/rollback")
+    async def updates_rollback(body: UpdateInstall) -> dict[str, Any]:
+        try:
+            status = await asyncio.to_thread(
+                rollback_update,
+                db,
+                _update_root(),
+                busy=manager.has_active_runs(),
+                host=settings.host,
+                port=int(settings.port),
+                restart=body.restart,
+            )
+        except UpdateError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if status.get("restarting"):
+            asyncio.create_task(_exit_after_response())
+        return status
+
+    @app.post("/api/updates/dismiss")
+    async def updates_dismiss() -> dict[str, Any]:
+        db.set_settings({"update_notice": ""})
+        return public_status(db, _update_root())
+
+    if auto_updates:
+
+        @app.on_event("startup")
+        async def _start_update_checks() -> None:
+            app.state.update_task = asyncio.create_task(update_supervisor(app))
+
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
         q_tok = ws.query_params.get("token", "").strip()
-        if not is_request_authorized(ws.headers, ws.cookies, q_tok):
+        client_host = ws.client.host if ws.client else ""
+        if not is_request_authorized(ws.headers, ws.cookies, q_tok, client_host):
             await ws.close(code=1008)
             return
         await manager.connect_ws(ws)

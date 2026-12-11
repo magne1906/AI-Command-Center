@@ -17,3 +17,6 @@ secrets.json
 # Случайные логи и артефакты, не часть модуля
 _jest_out.txt
 *.log
+
+# One-off scratch scripts at the repo root. Delete them locally if they are still on disk.
+/_*

@@ -14,6 +14,7 @@ import httpx
 
 from ..git_tools import kill_process_tree_windows
 from ..i18n import tr
+from ..work_snapshot import take_snapshot
 
 ApprovalCallback = Callable[[str, str, dict[str, Any]], Awaitable[tuple[bool, str]]]
 EventCallback = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -63,7 +64,9 @@ def build_claude_command(
     for extra_dir in add_dirs or []:
         if extra_dir.strip():
             cmd.extend(["--add-dir", extra_dir.strip()])
-    if permission_mode in ("full_auto", "auto_edit"):
+    if permission_mode == "read_only":
+        cmd.extend(["--permission-mode", "plan", "--allowedTools", "Read,Grep,Glob"])
+    elif permission_mode in ("full_auto", "auto_edit"):
         cmd.append("--dangerously-skip-permissions")
     if extra_args.strip():
         cmd.extend(shlex.split(extra_args.strip(), posix=False))
@@ -151,7 +154,9 @@ def build_cursor_command(
     if model.strip():
         cmd.extend(["--model", model.strip()])
 
-    if permission_mode in ("full_auto", "auto_edit"):
+    if permission_mode == "read_only":
+        cmd.extend(["--mode", "plan"])
+    elif permission_mode in ("full_auto", "auto_edit"):
         cmd.extend(["--force", "--approve-mcps"])
 
     if extra_args.strip():
@@ -159,93 +164,9 @@ def build_cursor_command(
     return cmd
 
 
-def build_claude_command(
-    claude_bin: str,
-    prompt: str,
-    permission_mode: str,
-    model: str = "",
-    session_id: str = "",
-    extra_args: str = "",
-    add_dirs: Optional[list[str]] = None,
-) -> list[str]:
-    cmd = [claude_bin, "-p", prompt, "--output-format", "text"]
-    if model.strip():
-        cmd.extend(["--model", model.strip()])
-    if session_id.strip():
-        cmd.extend(["--resume", session_id.strip()])
-    for extra_dir in add_dirs or []:
-        if extra_dir.strip():
-            cmd.extend(["--add-dir", extra_dir.strip()])
-    if permission_mode in ("full_auto", "auto_edit"):
-        cmd.append("--dangerously-skip-permissions")
-    if extra_args.strip():
-        cmd.extend(shlex.split(extra_args.strip(), posix=False))
-    return cmd
-
-
-def build_codex_command(
-    codex_bin: str,
-    prompt: str,
-    permission_mode: str,
-    model: str = "",
-    extra_args: str = "",
-    add_dirs: Optional[list[str]] = None,
-) -> list[str]:
-    cmd = [codex_bin, "exec"]
-    if model.strip():
-        cmd.extend(["--model", model.strip()])
-    for extra_dir in add_dirs or []:
-        if extra_dir.strip():
-            cmd.extend(["--add-dir", extra_dir.strip()])
-    if permission_mode in ("full_auto", "auto_edit"):
-        cmd.append("--full-auto")
-    elif permission_mode == "read_only":
-        cmd.extend(["--sandbox", "read-only"])
-    if extra_args.strip():
-        cmd.extend(shlex.split(extra_args.strip(), posix=False))
-    cmd.append(prompt)
-    return cmd
-
-
-def build_custom_cli_command(
-    cli_command: str,
-    prompt: str,
-    model: str = "",
-    extra_args: str = "",
-    cwd: str = "",
-) -> list[str]:
-    tokens = [t.strip("\"'") if (t.startswith('"') and t.endswith('"')) else t for t in shlex.split(cli_command.strip(), posix=False)]
-    if not tokens:
-        raise ValueError(tr("Set a launch command for the custom CLI agent."))
-
-    exe = tokens[0]
-    resolved_exe = shutil.which(exe) or exe
-    out: list[str] = [resolved_exe]
-    injected_prompt = False
-
-    for tok in tokens[1:]:
-        replaced = tok
-        if "{prompt}" in replaced:
-            replaced = replaced.replace("{prompt}", prompt)
-            injected_prompt = True
-        if "{model}" in replaced:
-            replaced = replaced.replace("{model}", model.strip())
-        if "{cwd}" in replaced:
-            replaced = replaced.replace("{cwd}", cwd)
-        if replaced:
-            out.append(replaced)
-
-    if extra_args.strip():
-        for extra_tok in shlex.split(extra_args.strip(), posix=False):
-            if "{prompt}" in extra_tok:
-                out.append(extra_tok.replace("{prompt}", prompt))
-                injected_prompt = True
-            else:
-                out.append(extra_tok)
-
-    if not injected_prompt:
-        out.append(prompt)
-    return out
+def read_only_cli_enforced(engine: str) -> bool:
+    """True when the CLI has a real read-only flag. Custom CLIs do not."""
+    return engine in {"antigravity", "cursor", "claude", "codex"}
 
 
 def _extract_stream_text(raw_line: str) -> tuple[str, Optional[str]]:
@@ -326,9 +247,13 @@ async def _run_streaming_subprocess(
                 collected.append(text_piece)
                 await on_event("stream_chunk", {"delta": text_piece})
         rc = await asyncio.to_thread(proc.wait)
+        if proc.stdout:
+            proc.stdout.close()
         return rc, "".join(collected).strip(), detected_session
     except asyncio.CancelledError:
         kill_process_tree_windows(proc.pid)
+        if proc.stdout:
+            proc.stdout.close()
         raise
 
 
@@ -450,12 +375,17 @@ async def run_cli_engine(
         return build_custom_cli_command(effective_bin, p_text, model=model, extra_args=extra_args, cwd=primary_cwd)
 
     effective_mode = permission_mode
+    snapshot = None
     if permission_mode == "ask_approval":
         preview_cmd = _make_cmd("<PROMPT>", "full_auto")
         dirs_label = ", ".join(effective_dirs)
         approved, note = await request_approval(
             f"{engine}_cli_exec",
-            tr("Allow {engine} CLI to run in [{folders}]?", engine=engine.upper(), folders=dirs_label),
+            tr(
+                "Run {engine} in [{folders}]? Print mode cannot pause on each edit. The board snapshots the working folders and will ask you to keep or revert the diff.",
+                engine=engine.upper(),
+                folders=dirs_label,
+            ),
             {
                 "command": " ".join(preview_cmd),
                 "cwd": primary_cwd,
@@ -466,26 +396,68 @@ async def run_cli_engine(
         if not approved:
             return (tr("The user rejected the {engine} run. Note: {note}", engine=engine, note=note or tr("no comment")), session_id)
         effective_mode = "full_auto"
+        snapshot = take_snapshot(effective_dirs)
 
     if permission_mode == "read_only":
-        prompt = (
-            tr("[READ ONLY: do not change files and do not delete data. Only analyze and write a plan or a report.]") + "\n\n"
-            + prompt
-        )
+        if read_only_cli_enforced(engine):
+            prompt = (
+                tr("[READ ONLY: the CLI is started in its read-only mode. Do not change files.]") + "\n\n" + prompt
+            )
+        else:
+            prompt = (
+                tr("[READ ONLY is not enforced by this CLI. Do not change files. The board will revert file edits in the working folders afterwards. Shell and network side effects are not blocked.]")
+                + "\n\n"
+                + prompt
+            )
+        snapshot = take_snapshot(effective_dirs)
 
     cmd = _make_cmd(prompt, effective_mode)
 
     await on_event("status", {"detail": tr("Starting {program} in {folder}...", program=Path(cmd[0]).name, folder=primary_cwd)})
-    rc, output, new_session = await _run_streaming_subprocess(
-        cmd=cmd,
-        cwd=primary_cwd,
-        on_event=on_event,
-        register_pid=register_pid,
-    )
+    try:
+        rc, output, new_session = await _run_streaming_subprocess(
+            cmd=cmd,
+            cwd=primary_cwd,
+            on_event=on_event,
+            register_pid=register_pid,
+        )
+    except Exception:
+        if snapshot is not None:
+            snapshot.restore()
+        raise
 
     final_session = new_session or session_id
+    if snapshot is not None:
+        diff_text = snapshot.unified_diff()
+        if permission_mode == "read_only":
+            if diff_text.strip():
+                snapshot.restore()
+                if read_only_cli_enforced(engine):
+                    output += "\n\n" + tr("Read-only mode reverted file changes the CLI still wrote.")
+                else:
+                    output += "\n\n" + tr(
+                        "This CLI has no read-only flag. File changes in the working folders were reverted. Shell and network side effects are not blocked."
+                    )
+            else:
+                snapshot.discard()
+        elif permission_mode == "ask_approval":
+            if diff_text.strip():
+                keep, keep_note = await request_approval(
+                    f"{engine}_cli_diff",
+                    tr("Keep the file changes from {engine}? Reject reverts the working folders.", engine=engine.upper()),
+                    {"diff": diff_text, "cwd": primary_cwd, "work_dirs": effective_dirs},
+                )
+                if not keep:
+                    snapshot.restore()
+                    return (
+                        tr("Changes were reverted. Note: {note}", note=keep_note or tr("no comment")),
+                        final_session,
+                    )
+            snapshot.discard()
+
     if rc != 0 and not output:
-        raise RuntimeError(tr("Process {program} exited with code {code}.", program=Path(binary).name, code=rc))
+        program = Path(cmd[0]).name if cmd else (binary or engine)
+        raise RuntimeError(tr("Process {program} exited with code {code}.", program=program, code=rc))
     if rc != 0:
         output += "\n\n*" + tr("Process exit code: {code}", code=rc) + "*"
     return (output or tr("CLI run finished."), final_session)

@@ -124,36 +124,43 @@ INSTALL_ENGINES: list[dict[str, str]] = [
         "id": "antigravity",
         "label": "Antigravity",
         "hint": "agy CLI. Architect and developer.",
+        "read_only_enforced": "1",
     },
     {
         "id": "cursor",
         "label": "Cursor",
         "hint": "cursor-agent, and opening the project in the IDE.",
+        "read_only_enforced": "1",
     },
     {
         "id": "qwen",
         "label": "Qwen, local",
         "hint": "PolyStrata, LM Studio, or Ollama. If the server is already running, you can pick models below.",
+        "read_only_enforced": "1",
     },
     {
         "id": "openai_api",
         "label": "OpenAI API / FreeLLMAPI",
         "hint": "Any OpenAI-compatible endpoint with custom URL & API key (FreeLLMAPI, Ollama, LM Studio, OpenRouter).",
+        "read_only_enforced": "1",
     },
     {
         "id": "claude",
         "label": "Claude Code",
         "hint": "CLI claude.",
+        "read_only_enforced": "1",
     },
     {
         "id": "codex",
         "label": "Codex",
         "hint": "CLI codex.",
+        "read_only_enforced": "1",
     },
     {
         "id": "custom_cli",
         "label": "Custom CLI",
         "hint": "Any terminal AI CLI tool (aider, opencode, etc.).",
+        "read_only_enforced": "0",
     },
 ]
 

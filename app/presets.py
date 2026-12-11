@@ -349,4 +349,20 @@ DEFAULT_AGENTS: list[dict[str, Any]] = [
             "do not touch unrelated files, and check that the change builds or is at least syntactically intact."
         ),
     },
+    {
+        "id": "freellmapi-dev",
+        "name": "FreeLLMAPI · Universal developer",
+        "engine": "openai_api",
+        "role": "developer",
+        "avatar_color": "#a855f7",
+        "icon": "plug",
+        "model": "",
+        "permission_mode": "ask_approval",
+        "api_base_url": "http://127.0.0.1:31415/v1",
+        "skill_ids": ["skill-clean-code"],
+        "system_prompt": (
+            "You are a developer connected through FreeLLMAPI. Read the project files first, "
+            "apply clean edits, verify syntax or tests, and report the result concisely."
+        ),
+    },
 ]

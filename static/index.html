@@ -87,6 +87,8 @@
         </div>
       </header>
 
+      <div id="updateBanner" class="update-banner" style="display: none;" role="status"></div>
+
       <div class="filter-bar">
         <div class="filter-pills" id="engineFilters"></div>
         <div style="font-size: 12px; color: var(--text-muted);" id="wsIndicator" data-i18n="Online">● Online</div>
@@ -120,6 +122,7 @@
             <option value="auto_edit" data-i18n="Auto-edit files">✎ Auto-edit files</option>
             <option value="full_auto" data-i18n="Full auto">⚡ Full auto</option>
           </select>
+          <span id="permEnforceNote" style="font-size: 11.5px; color: var(--text-muted); flex-basis: 100%;"></span>
         </div>
       </div>
 
@@ -545,8 +548,12 @@
           <div class="remote-card">
             <div style="font-weight: 700; font-size: 14px;" data-i18n="Wi-Fi access (or Tailscale VPN)">📱 Wi-Fi access (or Tailscale VPN)</div>
             <div style="font-size: 12px; color: var(--text-muted);">
-              <span data-i18n="Point the phone camera at the QR code to open the board without typing the address:">Point the phone camera at the QR code to open the board without typing the address:</span>
+              <span data-i18n="Point the phone camera at the QR code. The code includes the access key, so the phone can open the board. This computer on localhost does not ask for the key.">Point the phone camera at the QR code. The code includes the access key, so the phone can open the board. This computer on localhost does not ask for the key.</span>
             </div>
+            <label class="row-inline" style="cursor: pointer; font-size: 12.5px; align-items: flex-start;">
+              <input type="checkbox" id="setTrustLan" onchange="saveTrustLan(this.checked)" />
+              <span data-i18n="Trust devices on my LAN and Tailscale without the access key">Trust devices on my LAN and Tailscale without the access key</span>
+            </label>
             <select id="lanEntrySelect" onchange="renderSelectedLanQr()"></select>
             <div class="qr-frame" id="lanQrBox"></div>
             <div class="row-inline" style="justify-content: space-between;">
@@ -582,6 +589,42 @@
               <span><span data-i18n="Access key:">Access key:</span> <code id="remoteTokenPreview">...</code></span>
               <button class="btn btn-sm btn-ghost" type="button" onclick="rotateAccessToken()" title="Old links and QR codes will stop working" data-i18n-title="Old links and QR codes will stop working" data-i18n="Rotate key">↻ Rotate key</button>
             </div>
+          </div>
+        </div>
+
+        <div class="form-group" id="updatesSection">
+          <label data-i18n="Updates">Updates</label>
+          <div style="font-size: 13px; margin-bottom: 6px;">
+            <span data-i18n="Current version">Current version</span>:
+            <code id="updateVersion">—</code>
+          </div>
+          <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">
+            <span data-i18n="Last check">Last check</span>:
+            <span id="updateLastCheck" data-i18n="Never checked">Never checked</span>
+          </div>
+          <label class="row-inline" style="cursor: pointer; font-size: 13px;">
+            <input type="checkbox" id="setUpdateAutoCheck" checked />
+            <span data-i18n="Check automatically">Check automatically</span>
+          </label>
+          <label class="row-inline" style="cursor: pointer; font-size: 13px;">
+            <input type="checkbox" id="setUpdateAutoInstall" />
+            <span data-i18n="Install automatically">Install automatically</span>
+          </label>
+          <div class="row-inline" style="margin: 6px 0;">
+            <label for="setUpdateHours" data-i18n="Check every (hours)">Check every (hours)</label>
+            <input type="number" id="setUpdateHours" min="1" max="168" value="6" style="width: 80px;" />
+          </div>
+          <div class="form-group" style="margin-bottom: 8px;">
+            <label for="setGithubToken" data-i18n="GitHub token (private repo, optional)">GitHub token (private repo, optional)</label>
+            <input type="password" id="setGithubToken" autocomplete="off" placeholder="github_pat_..." />
+          </div>
+          <p style="font-size: 12px; color: var(--text-muted); margin: 0 0 8px;" data-i18n="Check automatically is on by default (startup and every 6 hours). The update is downloaded, then you confirm Install. Install automatically applies it only when no agent is running. Tracked local changes and diverged git history are never discarded, and data/ is never replaced.">Check automatically is on by default (startup and every 6 hours). The update is downloaded, then you confirm Install. Install automatically applies it only when no agent is running. Tracked local changes and diverged git history are never discarded, and data/ is never replaced.</p>
+          <div id="updateMessage" style="font-size: 13px; margin-bottom: 8px;"></div>
+          <pre id="updateChangelog" style="display: none; white-space: pre-wrap; font-size: 12px; background: rgba(0,0,0,0.25); padding: 8px; border-radius: 8px; max-height: 140px; overflow: auto;"></pre>
+          <div class="row-inline">
+            <button class="btn" type="button" id="btnCheckUpdates" onclick="checkForUpdates()" data-i18n="Check for updates">Check for updates</button>
+            <button class="btn btn-primary" type="button" id="btnInstallUpdate" style="display: none;" onclick="installUpdate()" data-i18n="Install update">Install update</button>
+            <button class="btn" type="button" id="btnRollbackUpdate" style="display: none;" onclick="rollbackUpdate()" data-i18n="Restore previous version">Restore previous version</button>
           </div>
         </div>
 
@@ -664,6 +707,6 @@
   </div>
 
   <script src="/static/i18n.js?v=1"></script>
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=15"></script>
 </body>
 </html>
