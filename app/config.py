@@ -136,6 +136,11 @@ INSTALL_ENGINES: list[dict[str, str]] = [
         "hint": "PolyStrata, LM Studio, or Ollama. If the server is already running, you can pick models below.",
     },
     {
+        "id": "openai_api",
+        "label": "OpenAI API / FreeLLMAPI",
+        "hint": "Any OpenAI-compatible endpoint with custom URL & API key (FreeLLMAPI, Ollama, LM Studio, OpenRouter).",
+    },
+    {
         "id": "claude",
         "label": "Claude Code",
         "hint": "CLI claude.",
@@ -144,6 +149,11 @@ INSTALL_ENGINES: list[dict[str, str]] = [
         "id": "codex",
         "label": "Codex",
         "hint": "CLI codex.",
+    },
+    {
+        "id": "custom_cli",
+        "label": "Custom CLI",
+        "hint": "Any terminal AI CLI tool (aider, opencode, etc.).",
     },
 ]
 

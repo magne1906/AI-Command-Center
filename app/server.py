@@ -19,6 +19,7 @@ from .git_tools import get_git_overview, launch_external_action
 from .i18n import current_lang, overlay_for_client, resolve_lang, tr
 from .qr_svg import generate_qr_svg
 from .runners.manager import RunManager
+from .runners.qwen_runner import fetch_lm_studio_models
 from .skill_importer import fetch_skills_from_url
 from .tunnel import TunnelManager
 
@@ -75,6 +76,9 @@ class AgentCreate(BaseModel):
     permission_mode: str = "ask_approval"
     system_prompt: str = ""
     extra_args: str = ""
+    api_base_url: str = ""
+    api_key: str = ""
+    cli_command: str = ""
     skill_ids: list[str] = Field(default_factory=list)
     work_dirs: list[str] = Field(default_factory=list)
 
@@ -89,8 +93,17 @@ class AgentUpdate(BaseModel):
     permission_mode: Optional[str] = None
     system_prompt: Optional[str] = None
     extra_args: Optional[str] = None
+    api_base_url: Optional[str] = None
+    api_key: Optional[str] = None
+    cli_command: Optional[str] = None
     skill_ids: Optional[list[str]] = None
     work_dirs: Optional[list[str]] = None
+
+
+class OpenAIProbeRequest(BaseModel):
+    api_base_url: str
+    api_key: str = ""
+    agent_id: str = ""
 
 
 class TaskCreate(BaseModel):
@@ -317,7 +330,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     async def bootstrap() -> dict[str, Any]:
         manager.refresh_settings_from_db()
         projects = db.list_projects()
-        agents = db.list_agents()
+        agents = db.list_agents(mask_secret=True)
         skills = db.list_skills()
         lan_ips = get_lan_ips()
         lan_urls = [f"http://{ip}:{settings.port}" for ip in lan_ips]
@@ -359,7 +372,7 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
         if engine not in known:
             raise HTTPException(status_code=400, detail=tr("Unknown engine"))
         choice = read_install_choice(db.get_settings_dict())
-        if choice["setup_complete"] and engine not in choice["enabled_engines"]:
+        if choice["setup_complete"] and engine not in choice["enabled_engines"] and engine not in ("openai_api", "custom_cli"):
             raise HTTPException(
                 status_code=400,
                 detail=tr("This model is turned off. Turn it on with “Change model set”."),
@@ -665,7 +678,19 @@ def create_app(db_path: Optional[Path] = None) -> FastAPI:
     # --- Agents ---
     @app.get("/api/agents")
     async def list_agents() -> list[dict[str, Any]]:
-        return db.list_agents()
+        return db.list_agents(mask_secret=True)
+
+    @app.post("/api/agents/probe-openai")
+    async def probe_openai_endpoint(body: OpenAIProbeRequest) -> dict[str, Any]:
+        url = body.api_base_url.strip() or settings.lm_studio_url
+        key = body.api_key.strip()
+        if (not key or key == "***KEEP***") and body.agent_id.strip():
+            existing = db.get_agent(body.agent_id.strip(), mask_secret=False)
+            if existing:
+                key = (existing.get("api_key") or "").strip()
+        if not key or key == "***KEEP***":
+            key = settings.lm_studio_api_key
+        return await fetch_lm_studio_models(url, key, allow_fallbacks=False)
 
     @app.post("/api/agents")
     async def create_agent(body: AgentCreate) -> dict[str, Any]:

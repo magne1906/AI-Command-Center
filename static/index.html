@@ -418,7 +418,7 @@
             </div>
             <div class="form-group" style="width: 175px;">
               <label data-i18n="Engine">Engine</label>
-              <select id="newAgentEngine"></select>
+              <select id="newAgentEngine" onchange="onAgentEngineChange()"></select>
             </div>
             <div class="form-group" style="width: 195px;">
               <label data-i18n="Role">Role</label>
@@ -438,7 +438,12 @@
           <div class="row-inline" style="flex-wrap: wrap;">
             <div class="form-group" style="flex: 1; min-width: 200px;">
               <label data-i18n="Model (empty = default model)">Model (empty = default model)</label>
-              <input type="text" id="newAgentModel" placeholder="For example: qwen4-35b-a3b or flash" data-i18n-placeholder="For example: qwen4-35b-a3b or flash" />
+              <div class="row-inline">
+                <input type="text" id="newAgentModel" style="flex: 1;" placeholder="For example: qwen4-35b-a3b or flash" data-i18n-placeholder="For example: qwen4-35b-a3b or flash" />
+                <select id="agentDetectedModels" style="max-width: 190px; display: none;" onchange="if(this.value) document.getElementById('newAgentModel').value = this.value">
+                  <option value="" data-i18n="Pick a model...">Pick a model...</option>
+                </select>
+              </div>
             </div>
             <div class="form-group" style="width: 230px;">
               <label data-i18n="Default permissions">Default permissions</label>
@@ -448,6 +453,38 @@
                 <option value="auto_edit" data-i18n="Auto-edit files">✎ Auto-edit files</option>
                 <option value="full_auto" data-i18n="Full auto">⚡ Full auto</option>
               </select>
+            </div>
+          </div>
+
+          <div id="agentOpenAiFields" style="display: none; background: rgba(99, 102, 241, 0.08); border: 1px solid var(--border-light); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px;">
+            <div style="font-size: 12px; font-weight: 600; color: #c4b5fd; margin-bottom: 8px;" data-i18n="API connection (FreeLLMAPI, Ollama, LM Studio, OpenAI-compatible)">🔌 API connection (FreeLLMAPI, Ollama, LM Studio, OpenAI-compatible)</div>
+            <div class="chips-wrap" style="margin-bottom: 8px;">
+              <button class="btn btn-sm" type="button" onclick="applyApiPreset('http://127.0.0.1:31415/v1')">FreeLLMAPI (:31415)</button>
+              <button class="btn btn-sm" type="button" onclick="applyApiPreset('http://127.0.0.1:3001/v1')">FreeLLMAPI Docker (:3001)</button>
+              <button class="btn btn-sm" type="button" onclick="applyApiPreset('http://127.0.0.1:8080/v1')">PolyStrata (:8080)</button>
+              <button class="btn btn-sm" type="button" onclick="applyApiPreset('http://127.0.0.1:11434/v1')">Ollama (:11434)</button>
+              <button class="btn btn-sm" type="button" onclick="applyApiPreset('http://127.0.0.1:1234/v1')">LM Studio (:1234)</button>
+            </div>
+            <div class="row-inline" style="flex-wrap: wrap;">
+              <div class="form-group" style="flex: 1; min-width: 210px; margin-bottom: 4px;">
+                <label data-i18n="API URL (empty = global setting)">API URL (empty = global setting)</label>
+                <input type="text" id="newAgentApiUrl" placeholder="http://127.0.0.1:31415/v1" />
+              </div>
+              <div class="form-group" style="flex: 1; min-width: 200px; margin-bottom: 4px;">
+                <label data-i18n="API Key (e.g. freellmapi-...)">API Key (e.g. freellmapi-...)</label>
+                <div class="row-inline">
+                  <input type="password" id="newAgentApiKey" style="flex: 1;" placeholder="freellmapi-... / sk-..." />
+                  <button class="btn btn-sm" type="button" id="btnProbeAgentApi" onclick="probeAgentOpenAi()" data-i18n="Check">Check</button>
+                </div>
+              </div>
+            </div>
+            <div id="agentApiProbeMsg" style="font-size: 11.5px; color: var(--text-muted); margin-top: 4px;"></div>
+          </div>
+
+          <div id="agentCliFields" style="display: none; margin-bottom: 12px;">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label data-i18n="CLI command or binary path (Custom CLI or override)">CLI command or binary path (Custom CLI or override)</label>
+              <input type="text" id="newAgentCliCommand" placeholder="aider --yes-always --message {prompt}" />
             </div>
           </div>
 
@@ -627,6 +664,6 @@
   </div>
 
   <script src="/static/i18n.js?v=1"></script>
-  <script src="/static/app.js?v=11"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

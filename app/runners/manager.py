@@ -109,6 +109,13 @@ class RunManager:
                 "available": bool(self.settings.codex_bin),
                 "bin": self.settings.codex_bin or "",
             },
+            "openai_api": {
+                "available": True,
+                "url": self.settings.lm_studio_url,
+            },
+            "custom_cli": {
+                "available": True,
+            },
             "qwen": {
                 "available": bool(lm_status.get("online")),
                 "url": lm_status.get("url") or self.settings.lm_studio_url,
@@ -316,19 +323,22 @@ class RunManager:
                 perm_mode = task.get("permission_mode") or agent.get("permission_mode") or "ask_approval"
                 engine = agent["engine"]
                 choice = read_install_choice(self.db.get_settings_dict())
-                if choice["setup_complete"] and engine not in choice["enabled_engines"]:
+                if choice["setup_complete"] and engine not in choice["enabled_engines"] and engine not in ("openai_api", "custom_cli"):
                     raise RuntimeError(
                         tr("This model is turned off. Turn it on with “Change model set”.")
                     )
                 new_session_id = task.get("external_session_id", "")
                 msg_meta: dict[str, Any] = {}
 
-                if engine == "qwen":
-                    qwen_model = agent.get("model") or self.settings.default_qwen_model
+                if engine in ("qwen", "openai_api"):
+                    qwen_model = agent.get("model") or (self.settings.default_qwen_model if engine == "qwen" else "")
+                    custom_url = (agent.get("api_base_url") or "").strip()
+                    custom_key = (agent.get("api_key") or "").strip()
                     qwen_msgs = self._build_qwen_messages(task, prompt)
                     reply_text, executed_tools = await run_qwen_agent(
-                        base_url=self.settings.lm_studio_url,
-                        api_key=self.settings.lm_studio_api_key,
+                        base_url=custom_url or self.settings.lm_studio_url,
+                        api_key=custom_key or self.settings.lm_studio_api_key,
+                        allow_url_fallbacks=not bool(custom_url),
                         model=qwen_model,
                         system_prompt=reply_directive() + "\n\n" + (agent.get("system_prompt") or ""),
                         conversation_messages=qwen_msgs,
@@ -341,17 +351,19 @@ class RunManager:
                     )
                     if executed_tools:
                         msg_meta["tools"] = executed_tools
-                elif engine in ("antigravity", "cursor", "claude", "codex"):
+                elif engine in ("antigravity", "cursor", "claude", "codex", "custom_cli"):
                     binary = {
                         "antigravity": self.settings.agy_bin,
                         "cursor": self.settings.cursor_agent_bin,
                         "claude": self.settings.claude_bin,
                         "codex": self.settings.codex_bin,
+                        "custom_cli": None,
                     }[engine]
                     full_prompt = self._build_cli_prompt(task, agent, prompt, work_dirs, skills_block)
                     reply_text, new_session_id = await run_cli_engine(
                         engine=engine,
                         binary=binary,
+                        cli_command=agent.get("cli_command", ""),
                         prompt=full_prompt,
                         task_title=task["title"],
                         project_path=project_path,

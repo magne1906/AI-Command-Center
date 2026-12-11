@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 
 from app.git_tools import resolve_safe_path
-from app.runners.cli_runners import build_agy_command, build_cursor_command
+from app.runners.cli_runners import build_agy_command, build_cursor_command, build_custom_cli_command
 from app.runners.qwen_runner import execute_qwen_tool, parse_fallback_tool_calls
 from app.server import create_app
 from app.skill_importer import parse_github_url
@@ -170,6 +170,27 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(r_auth.status_code, 200)
         self.assertIn("aicc_token", r_auth.cookies)
+
+        # Verify OpenAI API / FreeLLMAPI agent creation & secret masking
+        r_ag = await self.client.post(
+            "/api/agents",
+            json={
+                "name": "FreeLLMAPI Coder",
+                "engine": "openai_api",
+                "role": "developer",
+                "model": "llama-3.3-70b-versatile",
+                "api_base_url": "http://127.0.0.1:31415/v1",
+                "api_key": "freellmapi-secret-test-key",
+            },
+        )
+        self.assertEqual(r_ag.status_code, 200)
+        ag_data = r_ag.json()
+        self.assertTrue(ag_data["has_api_key"])
+        self.assertEqual(ag_data["api_key"], "***KEEP***")
+        self.assertEqual(ag_data["api_base_url"], "http://127.0.0.1:31415/v1")
+
+        custom_cmd = build_custom_cli_command("aider --yes-always --message {prompt}", "Fix bug")
+        self.assertEqual(custom_cmd[-1], "Fix bug")
 
     async def test_qwen_tools_and_approval_gate(self) -> None:
         # Path traversal guard

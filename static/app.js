@@ -312,11 +312,14 @@ const ENGINE_MARK = {
   antigravity: "✦",
   cursor: "⌘",
   qwen: "◈",
+  openai_api: "🔌",
   claude: "✱",
   codex: "◎",
+  custom_cli: "⌨",
 };
 
 function isEngineEnabled(engineId) {
+  if (engineId === "openai_api" || engineId === "custom_cli") return true;
   if (!state.bootstrapSettings.setup_complete) return true;
   return (state.bootstrapSettings.enabled_engines || []).includes(engineId);
 }
@@ -328,6 +331,12 @@ function engineStatusText(engineId, diag) {
   }
   if (engineId === "qwen") {
     return row.available ? row.recommended || tr("online") : tr("server off");
+  }
+  if (engineId === "openai_api") {
+    return "OpenAI / FreeLLMAPI";
+  }
+  if (engineId === "custom_cli") {
+    return "CLI";
   }
   return row.available ? tr("CLI ready") : tr("not found");
 }
@@ -1431,6 +1440,68 @@ function addAgentFormWorkDir() {
   renderAgentFormExtras();
 }
 
+function onAgentEngineChange() {
+  const engine = document.getElementById("newAgentEngine").value;
+  const openAiBox = document.getElementById("agentOpenAiFields");
+  const cliBox = document.getElementById("agentCliFields");
+  if (openAiBox) {
+    openAiBox.style.display = engine === "qwen" || engine === "openai_api" ? "block" : "none";
+  }
+  if (cliBox) {
+    cliBox.style.display = engine !== "qwen" && engine !== "openai_api" ? "block" : "none";
+  }
+}
+
+function applyApiPreset(url) {
+  document.getElementById("newAgentApiUrl").value = url;
+  document.getElementById("agentApiProbeMsg").textContent = "";
+}
+
+async function probeAgentOpenAi() {
+  const btn = document.getElementById("btnProbeAgentApi");
+  const msg = document.getElementById("agentApiProbeMsg");
+  const sel = document.getElementById("agentDetectedModels");
+  const url = document.getElementById("newAgentApiUrl").value.trim();
+  const key = document.getElementById("newAgentApiKey").value.trim();
+  const agentId = document.getElementById("editAgentId").value;
+
+  btn.disabled = true;
+  btn.textContent = tr("Checking...");
+  msg.textContent = "";
+  try {
+    const res = await api("/api/agents/probe-openai", {
+      method: "POST",
+      body: JSON.stringify({ api_base_url: url, api_key: key, agent_id: agentId }),
+    });
+    if (res.online) {
+      const models = res.models || [];
+      sel.innerHTML = `<option value="">${tr("Pick a model")} (${models.length})...</option>`;
+      models.forEach((m) => {
+        const opt = document.createElement("option");
+        opt.value = m;
+        opt.textContent = m;
+        sel.appendChild(opt);
+      });
+      sel.style.display = models.length ? "inline-block" : "none";
+      if (!document.getElementById("newAgentModel").value.trim() && res.recommended) {
+        document.getElementById("newAgentModel").value = res.recommended;
+      }
+      msg.style.color = "#6ee7b7";
+      msg.textContent = `✓ ${tr("Connected")} (${res.url}). ${tr("Models available:")} ${models.length}`;
+    } else {
+      sel.style.display = "none";
+      msg.style.color = "#fca5a5";
+      msg.textContent = `✕ ${tr("Connection failed:")} ${res.error || tr("check URL and key")}`;
+    }
+  } catch (err) {
+    msg.style.color = "#fca5a5";
+    msg.textContent = `✕ ${tr("Error:")} ${err.message}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = tr("Check");
+  }
+}
+
 function editAgent(agentId) {
   const raw = getAgentById(agentId);
   if (!raw) return;
@@ -1442,10 +1513,16 @@ function editAgent(agentId) {
   document.getElementById("newAgentModel").value = a.model || "";
   document.getElementById("newAgentPerm").value = a.permission_mode || "ask_approval";
   document.getElementById("newAgentPrompt").value = a.system_prompt || "";
+  document.getElementById("newAgentApiUrl").value = raw.api_base_url || "";
+  document.getElementById("newAgentApiKey").value = raw.has_api_key ? "***KEEP***" : "";
+  document.getElementById("newAgentCliCommand").value = raw.cli_command || "";
+  document.getElementById("agentApiProbeMsg").textContent = raw.has_api_key ? "🔑 " + tr("API key saved (leave as is or enter a new one)") : "";
+  document.getElementById("agentDetectedModels").style.display = "none";
   state.agentFormSkillIds = [...(a.skill_ids || [])];
   state.agentFormWorkDirs = [...(a.work_dirs || [])];
   document.getElementById("agentFormTitle").textContent = tr("Editing agent:") + " " + a.name;
   document.getElementById("btnCancelAgentEdit").style.display = "inline-flex";
+  onAgentEngineChange();
   renderAgentFormExtras();
   document.getElementById("agentEditorBox").scrollIntoView({ behavior: "smooth" });
 }
@@ -1459,11 +1536,17 @@ function resetAgentForm() {
   document.getElementById("newAgentModel").value = "";
   document.getElementById("newAgentPerm").value = "ask_approval";
   document.getElementById("newAgentPrompt").value = "";
+  document.getElementById("newAgentApiUrl").value = "";
+  document.getElementById("newAgentApiKey").value = "";
+  document.getElementById("newAgentCliCommand").value = "";
+  document.getElementById("agentApiProbeMsg").textContent = "";
+  document.getElementById("agentDetectedModels").style.display = "none";
   document.getElementById("agentFormDirInput").value = "";
   state.agentFormSkillIds = [];
   state.agentFormWorkDirs = [];
   document.getElementById("agentFormTitle").textContent = tr("+ Create a specialist agent");
   document.getElementById("btnCancelAgentEdit").style.display = "none";
+  onAgentEngineChange();
   renderAgentFormExtras();
 }
 
@@ -1474,6 +1557,9 @@ async function saveAgentForm() {
   const role = document.getElementById("newAgentRole").value;
   const model = document.getElementById("newAgentModel").value.trim();
   const permission_mode = document.getElementById("newAgentPerm").value;
+  const api_base_url = document.getElementById("newAgentApiUrl").value.trim();
+  const api_key = document.getElementById("newAgentApiKey").value.trim();
+  const cli_command = document.getElementById("newAgentCliCommand").value.trim();
   let system_prompt = document.getElementById("newAgentPrompt").value.trim();
   const rawAgent = state.agents.find((a) => a.id === editId);
   if (rawAgent) {
@@ -1499,6 +1585,9 @@ async function saveAgentForm() {
     model,
     permission_mode,
     system_prompt,
+    api_base_url,
+    api_key,
+    cli_command,
     skill_ids: state.agentFormSkillIds,
     work_dirs: state.agentFormWorkDirs,
   };

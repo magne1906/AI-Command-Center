@@ -395,7 +395,22 @@
     "Russian": "Русский",
     "Spanish": "Испанский",
     "Portuguese": "Португальский",
-    "Saved in this browser. Same as the browser follows the browser language.": "Выбор сохраняется в этом браузере. «Как в браузере» берёт язык браузера."
+    "Saved in this browser. Same as the browser follows the browser language.": "Выбор сохраняется в этом браузере. «Как в браузере» берёт язык браузера.",
+    "OpenAI API / FreeLLMAPI": "OpenAI API / FreeLLMAPI",
+    "Custom CLI": "Свой CLI",
+    "Pick a model...": "Выбрать модель...",
+    "Pick a model": "Выбрать модель",
+    "API connection (FreeLLMAPI, Ollama, LM Studio, OpenAI-compatible)": "🔌 Подключение API (FreeLLMAPI, Ollama, LM Studio, OpenAI-совместимый сервер)",
+    "API URL (empty = global setting)": "API URL (пусто = из общих настроек)",
+    "API Key (e.g. freellmapi-...)": "API Key (например, freellmapi-…)",
+    "Check": "Проверить",
+    "Checking...": "Проверка...",
+    "CLI command or binary path (Custom CLI or override)": "Команда CLI / путь к бинарнику (Custom CLI или свой путь)",
+    "Connected": "Подключено",
+    "Models available:": "Доступно моделей:",
+    "Connection failed:": "Не удалось подключиться:",
+    "check URL and key": "проверьте URL и ключ",
+    "API key saved (leave as is or enter a new one)": "API-ключ сохранён (оставьте как есть или введите новый)"
   },
   "skills": {
     "skill-seo-audit": {
