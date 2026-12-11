@@ -153,9 +153,10 @@
       <div class="drawer-body" id="tabDetails" style="display: none; padding: 18px;">
         <div class="form-group">
           <label data-i18n="Working folders for this task (default: project root)">📁 Working folders for this task (default: project root)</label>
+          <p class="field-help" data-i18n="Empty means the whole project. Add a folder when the agent should stay inside that part only.">Empty means the whole project. Add a folder when the agent should stay inside that part only.</p>
           <div class="row-inline">
-            <input type="text" id="drawerAddDirInput" style="flex: 1;" placeholder="Folder path (for example D:\\projects\\site\\frontend or a src subfolder)" data-i18n-placeholder="Folder path (for example D:\\projects\\site\\frontend or a src subfolder)" />
-            <button class="btn btn-sm" onclick="addDrawerWorkDir()" data-i18n="+ Add">+ Add</button>
+            <input type="text" id="drawerAddDirInput" style="flex: 1;" placeholder="frontend or a relative path" data-i18n-placeholder="frontend or a relative path" />
+            <button class="btn btn-sm" onclick="addDrawerWorkDir()" title="Add a work folder. The agent will only use these folders, not the whole project." data-i18n-title="Add a work folder. The agent will only use these folders, not the whole project." data-i18n="Add work folder">Add work folder</button>
             <button class="btn btn-sm" onclick="browseForInput('drawerAddDirInput', addDrawerWorkDir)" data-i18n="Browse…">Browse…</button>
           </div>
           <div class="chips-wrap" id="drawerWorkDirsChips"></div>
@@ -260,9 +261,10 @@
 
         <div class="form-group">
           <label data-i18n="Working folders (empty means the active project folder)">📁 Working folders (empty means the active project folder)</label>
+          <p class="field-help" data-i18n="Empty means the whole project. Add a folder when the agent should stay inside that part only.">Empty means the whole project. Add a folder when the agent should stay inside that part only.</p>
           <div class="row-inline">
-            <input type="text" id="newTaskDirInput" style="flex: 1;" placeholder="D:\\projects\\my-app\\frontend or a relative path" data-i18n-placeholder="D:\\projects\\my-app\\frontend or a relative path" />
-            <button class="btn btn-sm" type="button" onclick="addNewTaskWorkDir()" data-i18n="+ Folder">+ Folder</button>
+            <input type="text" id="newTaskDirInput" style="flex: 1;" placeholder="frontend or a relative path" data-i18n-placeholder="frontend or a relative path" />
+            <button class="btn btn-sm" type="button" onclick="addNewTaskWorkDir()" title="Add a work folder. The agent will only use these folders, not the whole project." data-i18n-title="Add a work folder. The agent will only use these folders, not the whole project." data-i18n="Add work folder">Add work folder</button>
             <button class="btn btn-sm" type="button" onclick="browseForInput('newTaskDirInput', addNewTaskWorkDir)" data-i18n="Browse…">Browse…</button>
           </div>
           <div class="chips-wrap" id="newTaskDirsChips"></div>
@@ -503,9 +505,10 @@
 
           <div class="form-group">
             <label data-i18n="Default working folders (optional)">📁 Default working folders (optional)</label>
+            <p class="field-help" data-i18n="Empty means the whole project. Add a folder when the agent should stay inside that part only.">Empty means the whole project. Add a folder when the agent should stay inside that part only.</p>
             <div class="row-inline">
-              <input type="text" id="agentFormDirInput" style="flex: 1;" placeholder="Folder, if this agent is tied to one directory" data-i18n-placeholder="Folder, if this agent is tied to one directory" />
-              <button class="btn btn-sm" type="button" onclick="addAgentFormWorkDir()" data-i18n="+ Folder">+ Folder</button>
+              <input type="text" id="agentFormDirInput" style="flex: 1;" placeholder="frontend or a relative path" data-i18n-placeholder="frontend or a relative path" />
+              <button class="btn btn-sm" type="button" onclick="addAgentFormWorkDir()" title="Add a work folder. The agent will only use these folders, not the whole project." data-i18n-title="Add a work folder. The agent will only use these folders, not the whole project." data-i18n="Add work folder">Add work folder</button>
               <button class="btn btn-sm" type="button" onclick="browseForInput('agentFormDirInput', addAgentFormWorkDir)" data-i18n="Browse…">Browse…</button>
             </div>
             <div class="chips-wrap" id="agentFormDirsChips"></div>
@@ -680,6 +683,15 @@
           <input type="text" id="fsCurrentPath" style="flex: 1; font-family: Consolas, monospace;" onkeydown="if(event.key==='Enter') loadFsDirs(this.value)" />
           <button class="btn btn-sm" onclick="loadFsDirs(document.getElementById('fsCurrentPath').value)" data-i18n="Go">Go</button>
         </div>
+        <label class="row-inline" style="font-size: 12.5px; margin-bottom: 8px; cursor: pointer;">
+          <input type="checkbox" id="fsShowHidden" onchange="loadFsDirs(document.getElementById('fsCurrentPath').value)" />
+          <span data-i18n="Show hidden">Show hidden</span>
+        </label>
+        <div class="row-inline" style="margin-bottom: 8px;">
+          <input type="text" id="fsNewFolderName" style="flex: 1;" placeholder="New folder name" data-i18n-placeholder="New folder name" onkeydown="if(event.key==='Enter') createFsFolder()" />
+          <button class="btn btn-sm" type="button" onclick="createFsFolder()" data-i18n="New folder">New folder</button>
+        </div>
+        <div id="fsNewFolderError" style="font-size: 12px; color: var(--danger); min-height: 0; margin-bottom: 6px;"></div>
         <div class="fs-list" id="fsDirsList" data-i18n="Loading...">Loading...</div>
       </div>
       <div class="modal-footer">
@@ -707,6 +719,6 @@
   </div>
 
   <script src="/static/i18n.js?v=1"></script>
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>

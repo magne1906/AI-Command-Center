@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from .access_control import requires_access_key
 from .config import INSTALL_ENGINES, STATIC_DIR, AppSettings, get_lan_ips, read_install_choice
 from .project_guides import publish_project_guides
+from .fs_browse import is_hidden_service_dir, resolve_new_folder
 from .relocate import FolderMissing, client_may_open_folder_dialog, pick_folder_native, suggest_replacement_folders
 from .updater import (
     UpdateError,
@@ -178,6 +179,11 @@ class TunnelStartRequest(BaseModel):
 class RelocateRequest(BaseModel):
     path: str
     apply: bool = False
+
+
+class MkdirRequest(BaseModel):
+    parent: str
+    name: str
 
 
 class TokenLoginRequest(BaseModel):
@@ -540,7 +546,7 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
         return {"ok": True, "diagnostics": diag}
 
     @app.get("/api/fs/dirs")
-    async def list_fs_dirs(path: str = "") -> dict[str, Any]:
+    async def list_fs_dirs(path: str = "", show_hidden: bool = False) -> dict[str, Any]:
         import os
 
         drives: list[str] = []
@@ -566,15 +572,19 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
         parent_str = str(target_resolved.parent) if target_resolved.parent != target_resolved else ""
 
         subdirs: list[dict[str, str]] = []
+        hidden_omitted = 0
         try:
             for entry in sorted(target_resolved.iterdir(), key=lambda p: p.name.lower()):
-                if entry.name.startswith("$"):
-                    continue
                 try:
-                    if entry.is_dir():
-                        subdirs.append({"name": entry.name, "path": str(entry)})
+                    if not entry.is_dir():
+                        continue
                 except OSError:
                     continue
+                if is_hidden_service_dir(entry.name):
+                    hidden_omitted += 1
+                    if not show_hidden:
+                        continue
+                subdirs.append({"name": entry.name, "path": str(entry), "hidden": is_hidden_service_dir(entry.name)})
         except OSError as exc:
             raise HTTPException(status_code=400, detail=tr("Cannot access folder {path}: {error}", path=target_resolved, error=exc)) from exc
 
@@ -583,7 +593,22 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             "parent": parent_str,
             "drives": drives,
             "dirs": subdirs[:400],
+            "hidden_omitted": hidden_omitted,
         }
+
+    @app.post("/api/fs/mkdir")
+    async def make_fs_dir(body: MkdirRequest) -> dict[str, Any]:
+        parent = Path(body.parent.strip())
+        if not parent.is_dir():
+            raise HTTPException(status_code=400, detail=tr("Folder not found: {path}", path=body.parent))
+        try:
+            target = resolve_new_folder(parent, body.name)
+            target.mkdir(parents=False, exist_ok=False)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=400, detail=tr("Could not create the folder: {error}", error=exc)) from exc
+        return {"path": str(target), "name": target.name, "parent": str(parent.resolve())}
 
     @app.post("/api/fs/pick-folder")
     async def pick_folder(request: Request) -> dict[str, Any]:
