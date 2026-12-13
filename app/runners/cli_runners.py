@@ -273,11 +273,17 @@ def _extract_stream_text(raw_line: str) -> tuple[str, Optional[str]]:
     return (raw_line, None)
 
 
+async def _wait_if_paused(pause_gate: Optional[Callable[[], Awaitable[None]]]) -> None:
+    if pause_gate is not None:
+        await pause_gate()
+
+
 async def _run_streaming_subprocess(
     cmd: list[str],
     cwd: str,
     on_event: EventCallback,
     register_pid: ProcessRegisterCallback,
+    pause_gate: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> tuple[int, str, Optional[str]]:
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
@@ -285,6 +291,7 @@ async def _run_streaming_subprocess(
     # A .CMD shim goes through cmd.exe, which ends the command at the first
     # newline. prepare_launch runs node.exe directly when the install layout
     # allows it, so the composed prompt stays one argument.
+    await _wait_if_paused(pause_gate)
     use_cmd, env = prepare_launch(cmd, windows=(os.name == "nt"))
 
     proc = subprocess.Popen(
@@ -345,6 +352,7 @@ async def run_antigravity_via_ls(
     prompt: str,
     model: str,
     on_event: EventCallback,
+    pause_gate: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> tuple[str, str]:
     """Creates and tracks a native Antigravity conversation via Connect HTTP+JSON ConversationService."""
     base = ls_address if ls_address.startswith("http") else f"http://{ls_address}"
@@ -377,6 +385,7 @@ async def run_antigravity_via_ls(
 
         summary = ""
         for _ in range(180):  # up to 6 minutes polling
+            await _wait_if_paused(pause_gate)
             await asyncio.sleep(2.0)
             poll = await client.post(
                 f"{base}/product.v1.ConversationService/GetConversation",
@@ -429,6 +438,7 @@ async def run_cli_engine(
     on_event: EventCallback,
     request_approval: ApprovalCallback,
     register_pid: ProcessRegisterCallback,
+    pause_gate: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> tuple[str, str]:
     effective_dirs = [d for d in (work_dirs or []) if Path(d).is_dir()] or [project_path]
     primary_cwd = effective_dirs[0]
@@ -443,6 +453,7 @@ async def run_cli_engine(
             prompt=prompt,
             model=model,
             on_event=on_event,
+            pause_gate=pause_gate,
         )
 
     effective_bin = cli_command.strip() or binary or ""
@@ -518,6 +529,7 @@ async def run_cli_engine(
             cwd=primary_cwd,
             on_event=on_event,
             register_pid=register_pid,
+            pause_gate=pause_gate,
         )
     except Exception:
         if snapshot is not None and snapshot.available:
