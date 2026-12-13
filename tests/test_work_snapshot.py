@@ -130,6 +130,50 @@ class SnapshotBoundsTests(unittest.TestCase):
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
+    def test_failed_git_status_does_not_read_the_work_tree(self) -> None:
+        root = self.tmp / "broken-git"
+        root.mkdir()
+        _git(root, "init", "-b", "main")
+        _git(root, "config", "user.email", "test@example.com")
+        _git(root, "config", "user.name", "Test")
+        (root / "app.txt").write_text("v1\n", encoding="utf-8")
+        _git(root, "add", "app.txt")
+        _git(root, "commit", "-m", "one")
+        (root / "huge.txt").write_bytes(b"h" * 200_000)
+
+        def broken(*_args, **_kwargs):
+            raise subprocess.CalledProcessError(128, "git")
+
+        with patch("app.work_snapshot._git_status", broken):
+            shot = take_snapshot([str(root)])
+        self.assertFalse(shot.available)
+        self.assertEqual(shot.files, {})
+        self.assertIn("Git status could not be read", shot.warning)
+        self.assertIn("last commit", shot.warning)
+
+    def test_untracked_bytes_do_not_drop_tracked_revert(self) -> None:
+        root = self.tmp / "dirty-git"
+        root.mkdir()
+        _git(root, "init", "-b", "main")
+        _git(root, "config", "user.email", "test@example.com")
+        _git(root, "config", "user.name", "Test")
+        (root / "app.txt").write_text("v1\n", encoding="utf-8")
+        _git(root, "add", "app.txt")
+        _git(root, "commit", "-m", "one")
+        (root / "app.txt").write_text("user\n", encoding="utf-8")
+        (root / "blob.txt").write_bytes(b"u" * 80)
+        with patch("app.work_snapshot.MAX_SNAPSHOT_BYTES", 40):
+            shot = take_snapshot([str(root)])
+        self.assertTrue(shot.available)
+        self.assertEqual(shot.mode, "git")
+        self.assertIn("untracked", shot.warning.lower())
+        self.assertIn("last commit", shot.warning)
+        (root / "app.txt").write_text("agent\n", encoding="utf-8")
+        (root / "created.txt").write_text("new\n", encoding="utf-8")
+        shot.restore()
+        self.assertEqual((root / "app.txt").read_text(encoding="utf-8"), "user\n")
+        self.assertFalse((root / "created.txt").exists())
+
     def test_git_status_timeout_skips_the_snapshot(self) -> None:
         root = self.tmp / "slow-git"
         root.mkdir()
