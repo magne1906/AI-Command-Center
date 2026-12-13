@@ -22,6 +22,7 @@ from ..database import Database
 from ..git_tools import kill_process_tree_windows
 from ..i18n import localize_agent, reply_directive, tr
 from ..library import build_prompt_index
+from ..process_control import PauseGate, resume_process_tree, suspend_process_tree
 from ..project_guides import publish_project_guides
 from .cli_runners import run_cli_engine
 from .qwen_runner import fetch_lm_studio_models, run_qwen_agent
@@ -34,6 +35,10 @@ class ActiveRun:
     engine: str
     asyncio_task: Optional[asyncio.Task[Any]] = None
     pids: list[int] = field(default_factory=list)
+    gate: PauseGate = field(default_factory=PauseGate)
+    paused: bool = False
+    pause_mode: str = ""
+    suspended_pids: list[int] = field(default_factory=list)
 
 
 class RunManager:
@@ -178,11 +183,13 @@ class RunManager:
     def recover_stuck_tasks(self) -> None:
         """A restarted board has no live approval waiters. Leave those cards runnable."""
         for task in self.db.list_tasks():
-            if task.get("status") in ("waiting_approval", "in_progress") and task["id"] not in self._active_runs:
-                self._release_stuck_task(
-                    task["id"],
-                    tr("The previous run is no longer active. You can run the task again."),
+            if task.get("status") in ("waiting_approval", "in_progress", "paused") and task["id"] not in self._active_runs:
+                reason = (
+                    tr("The board restarted, so the paused run was stopped. You can run the task again.")
+                    if task.get("status") == "paused"
+                    else tr("The previous run is no longer active. You can run the task again.")
                 )
+                self._release_stuck_task(task["id"], reason)
 
     def _release_stuck_task(self, task_id: str, reason: str) -> None:
         for appr in self.db.list_approvals(task_id):
@@ -393,6 +400,7 @@ class RunManager:
                         on_event=on_event,
                         request_approval=request_approval,
                         library_dir=str(self.db.db_path.parent),
+                        pause_gate=active.gate.wait,
                     )
                     if executed_tools:
                         msg_meta["tools"] = executed_tools
@@ -422,6 +430,7 @@ class RunManager:
                         on_event=on_event,
                         request_approval=request_approval,
                         register_pid=lambda pid: active.pids.append(pid),
+                        pause_gate=active.gate.wait,
                     )
                 else:
                     raise RuntimeError(tr("Unsupported agent engine: {engine}", engine=engine))
@@ -491,11 +500,54 @@ class RunManager:
         active.asyncio_task = asyncio.create_task(_runner_coro())
         return {"run_id": run_id, "task": updated_task}
 
+    def is_task_paused(self, task_id: str) -> bool:
+        active = self._active_runs.get(task_id)
+        return bool(active and active.paused)
+
+    def pause_mode(self, task_id: str) -> str:
+        active = self._active_runs.get(task_id)
+        return active.pause_mode if active else ""
+
+    async def pause_run(self, task_id: str) -> dict[str, Any]:
+        active = self._active_runs.get(task_id)
+        if not active:
+            raise ValueError(tr("This run is not active."))
+        if not active.paused:
+            suspended = suspend_process_tree(active.pids) if active.pids else False
+            active.paused = True
+            active.pause_mode = "suspended" if suspended else "between_steps"
+            active.suspended_pids = list(active.pids) if suspended else []
+            active.gate.pause()
+        note = _pause_note(active.pause_mode)
+        task = self.db.update_task(task_id, {"status": "paused", "blocked_reason": ""})
+        await self.broadcast("task_updated", {"task": task})
+        await self.broadcast("run_status", {"task_id": task_id, "run_id": active.run_id, "detail": note})
+        return {"ok": True, "task": task, "pause_mode": active.pause_mode, "note": note}
+
+    async def resume_run(self, task_id: str) -> dict[str, Any]:
+        active = self._active_runs.get(task_id)
+        if not active:
+            raise ValueError(tr("This run is not active."))
+        if active.paused:
+            if active.suspended_pids:
+                resume_process_tree(active.suspended_pids)
+            active.suspended_pids = []
+            active.paused = False
+            active.pause_mode = ""
+            active.gate.resume()
+        task = self.db.update_task(task_id, {"status": "in_progress", "blocked_reason": ""})
+        await self.broadcast("task_updated", {"task": task})
+        await self.broadcast(
+            "run_status",
+            {"task_id": task_id, "run_id": active.run_id, "detail": tr("● The agent is working...")},
+        )
+        return {"ok": True, "task": task, "pause_mode": ""}
+
     async def stop_run(self, task_id: str) -> bool:
         active = self._active_runs.get(task_id)
         if not active:
             task = self.db.get_task(task_id)
-            if task and task.get("status") in ("waiting_approval", "in_progress"):
+            if task and task.get("status") in ("waiting_approval", "in_progress", "paused"):
                 reason = tr("Stopped. You can run the task again.")
                 self._release_stuck_task(task_id, reason)
                 await self.broadcast("task_updated", {"task": self.db.get_task(task_id)})
@@ -503,6 +555,8 @@ class RunManager:
             self.db.update_task(task_id, {"active_run_id": ""})
             return False
 
+        if active.paused and active.suspended_pids:
+            resume_process_tree(active.suspended_pids)
         for pid in list(active.pids):
             kill_process_tree_windows(pid)
 
@@ -540,3 +594,11 @@ class RunManager:
                 )
         await self.broadcast("approval_resolved", {"task_id": resolved["task_id"], "approval": resolved})
         return resolved
+
+
+def _pause_note(mode: str) -> str:
+    if mode == "suspended":
+        return tr("Paused. The process is suspended.")
+    return tr(
+        "Paused between steps. This engine cannot freeze the model server; the current reply finishes, then the run waits."
+    )

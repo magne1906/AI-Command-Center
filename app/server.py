@@ -861,10 +861,18 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             "messages": db.list_messages(task_id),
             "approvals": db.list_approvals(task_id),
             "is_running": manager.is_task_running(task_id),
+            "is_paused": manager.is_task_paused(task_id) or task.get("status") == "paused",
+            "pause_mode": manager.pause_mode(task_id),
         }
 
     @app.patch("/api/tasks/{task_id}")
     async def update_task(task_id: str, body: TaskUpdate) -> dict[str, Any]:
+        existing = db.get_task(task_id)
+        if existing and existing.get("status") == "paused" and body.status not in (None, "paused"):
+            raise HTTPException(
+                status_code=409,
+                detail=tr("Resume or stop the paused run before moving the card."),
+            )
         updated = db.update_task(task_id, body.model_dump(exclude_none=True))
         if not updated:
             raise HTTPException(status_code=404, detail=tr("Task not found."))
@@ -897,6 +905,20 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
     async def stop_task(task_id: str) -> dict[str, Any]:
         stopped = await manager.stop_run(task_id)
         return {"ok": True, "stopped": stopped}
+
+    @app.post("/api/tasks/{task_id}/pause")
+    async def pause_task(task_id: str) -> dict[str, Any]:
+        try:
+            return await manager.pause_run(task_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/tasks/{task_id}/resume")
+    async def resume_task(task_id: str) -> dict[str, Any]:
+        try:
+            return await manager.resume_run(task_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/tasks/{task_id}/handoff")
     async def handoff_task(task_id: str, body: HandoffRequest) -> dict[str, Any]:

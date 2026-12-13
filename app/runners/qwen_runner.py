@@ -737,6 +737,7 @@ async def run_qwen_agent(
     request_approval: ApprovalCallback,
     max_steps: int = 30,
     library_dir: str = "",
+    pause_gate: Optional[Callable[[], Awaitable[None]]] = None,
 ) -> tuple[str, list[str]]:
     status = await fetch_lm_studio_models(base_url, api_key, allow_fallbacks=allow_url_fallbacks)
     chosen_model = model.strip()
@@ -799,6 +800,8 @@ async def run_qwen_agent(
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=10.0)) as client:
         for step in range(1, max_steps + 1):
+            if pause_gate is not None:
+                await pause_gate()
             _compact_context_messages(api_messages, max_chars_budget)
             await on_event("status", {"detail": tr("Qwen ({model}) · step {step}/{total}...", model=chosen_model, step=step, total=max_steps)})
             payload: dict[str, Any] = {

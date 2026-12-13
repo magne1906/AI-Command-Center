@@ -627,7 +627,7 @@ function renderBoard() {
   });
 
   COLUMNS.forEach((col) => {
-    const colTasks = filtered.filter((t) => t.status === col.id);
+    const colTasks = filtered.filter((t) => t.status === col.id || (col.id === "in_progress" && t.status === "paused"));
     const colEl = document.createElement("div");
     colEl.className = "kanban-col";
     colEl.ondragover = (e) => {
@@ -664,13 +664,14 @@ function renderBoard() {
       const ag = getAgentById(t.agent_id);
       const engine = ag ? ag.engine : "";
       const engineText = engineLabel(engine);
-      const isRunning = Boolean(t.active_run_id);
+      const isPaused = t.status === "paused";
+      const isRunning = Boolean(t.active_run_id) && !isPaused;
       const needsAppr = t.status === "waiting_approval" || (t.pending_approvals || 0) > 0;
 
       const card = document.createElement("div");
       card.className =
-        "task-card" + (isRunning ? " running" : "") + (needsAppr ? " needs-approval" : "");
-      card.draggable = true;
+        "task-card" + (isRunning ? " running" : "") + (isPaused ? " paused" : "") + (needsAppr ? " needs-approval" : "");
+      card.draggable = !isPaused;
       card.ondragstart = (e) => e.dataTransfer.setData("text/plain", t.id);
       card.onclick = () => openTaskDrawer(t.id);
 
@@ -694,6 +695,7 @@ function renderBoard() {
         <div class="card-top">
           <span class="engine-tag engine-${engine}">${engineText}</span>
           <span class="priority-tag prio-${t.priority}">${prioLabel}</span>
+          ${isPaused ? `<span class="priority-tag">${escapeHtml(tr("Paused"))}</span>` : ""}
           ${missingBadge}
         </div>
         <div class="card-title">${escapeHtml(t.title)}</div>
@@ -910,10 +912,12 @@ function syncDrawerHeader() {
   const t = state.activeTaskDetail.task;
   const ag = getAgentById(t.agent_id);
   const proj = state.projects.find((p) => p.id === t.project_id);
-  const running = Boolean(t.active_run_id) || state.activeTaskDetail.is_running;
+  const paused = t.status === "paused" || Boolean(state.activeTaskDetail.is_paused);
+  const waiting = t.status === "waiting_approval";
+  const working = !paused && !waiting && (t.status === "in_progress" || Boolean(t.active_run_id) || state.activeTaskDetail.is_running);
 
   document.getElementById("drawerTitle").value = t.title || "";
-  document.getElementById("drawerStatus").value = t.status || "todo";
+  document.getElementById("drawerStatus").value = t.status === "paused" ? "in_progress" : (t.status || "todo");
   document.getElementById("drawerAgent").value = t.agent_id || "";
   document.getElementById("drawerPerm").value = t.permission_mode || "ask_approval";
   document.getElementById("drawerDescription").value = t.description || "";
@@ -975,14 +979,29 @@ function syncDrawerHeader() {
     ag?.skill_ids || []
   );
 
-  const waiting = t.status === "waiting_approval";
-  document.getElementById("btnStopRun").style.display = running || waiting ? "inline-flex" : "none";
+  document.getElementById("btnStopRun").style.display = working || paused || waiting ? "inline-flex" : "none";
   const runBtn = document.getElementById("btnSendRun");
   if (runBtn) {
-    runBtn.textContent = !running && t.blocked_reason ? tr("Retry") : tr("Run agent");
+    if (paused) {
+      runBtn.disabled = false;
+      runBtn.textContent = tr("Continue");
+      runBtn.onclick = () => resumeActiveRun();
+    } else if (working) {
+      runBtn.disabled = false;
+      runBtn.textContent = tr("Pause");
+      runBtn.onclick = () => pauseActiveRun();
+    } else {
+      runBtn.disabled = waiting;
+      runBtn.textContent = !waiting && t.blocked_reason ? tr("Retry") : tr("Run agent");
+      runBtn.onclick = () => sendAndRunTask();
+    }
   }
-  document.getElementById("btnSendRun").disabled = running;
-  document.getElementById("runStateLabel").textContent = running
+  const pauseMode = state.activeTaskDetail.pause_mode || "";
+  document.getElementById("runStateLabel").textContent = paused
+    ? (pauseMode === "between_steps"
+      ? tr("Paused between steps. This engine cannot freeze the model server; the current reply finishes, then the run waits.")
+      : tr("Paused. The process is suspended."))
+    : working
     ? tr("● The agent is working...")
     : tr("Ready to run (Ctrl+Enter)");
 }
@@ -1132,8 +1151,43 @@ async function saveTaskField(field, value) {
   await loadTasks();
 }
 
+async function pauseActiveRun() {
+  if (!state.activeTaskId) return;
+  try {
+    const result = await api(`/api/tasks/${state.activeTaskId}/pause`, { method: "POST" });
+    if (state.activeTaskDetail) {
+      state.activeTaskDetail.task = result.task;
+      state.activeTaskDetail.is_paused = true;
+      state.activeTaskDetail.pause_mode = result.pause_mode || "";
+    }
+    syncDrawerHeader();
+    await loadTasks();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function resumeActiveRun() {
+  if (!state.activeTaskId) return;
+  try {
+    const result = await api(`/api/tasks/${state.activeTaskId}/resume`, { method: "POST" });
+    if (state.activeTaskDetail) {
+      state.activeTaskDetail.task = result.task;
+      state.activeTaskDetail.is_paused = false;
+      state.activeTaskDetail.pause_mode = "";
+      state.activeTaskDetail.is_running = true;
+    }
+    syncDrawerHeader();
+    await loadTasks();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
 async function sendAndRunTask() {
   if (!state.activeTaskId || !state.activeTaskDetail) return;
+  const status = state.activeTaskDetail.task?.status;
+  if (status === "paused" || status === "in_progress" || status === "waiting_approval") return;
   const input = document.getElementById("composerInput");
   const t = state.activeTaskDetail.task;
   const prompt = input.value.trim() || t.description || t.title;
