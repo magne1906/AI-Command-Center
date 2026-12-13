@@ -78,15 +78,31 @@ function renderMarkdownLite(text) {
 }
 
 async function api(path, options = {}) {
+  const timeoutMs = options.timeoutMs == null ? 20000 : options.timeoutMs;
+  const requestOptions = { ...options };
+  delete requestOptions.timeoutMs;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   const opts = {
-    ...options,
+    ...requestOptions,
+    signal: controller.signal,
     headers: {
       "Content-Type": "application/json",
       "X-AICC-Lang": document.documentElement.dataset.lang || "en",
-      ...(options.headers || {}),
+      ...(requestOptions.headers || {}),
     },
   };
-  const resp = await fetch(path, opts);
+  let resp;
+  try {
+    resp = await fetch(path, opts);
+  } catch (err) {
+    if (err && err.name === "AbortError") {
+      throw new Error(tr("The server did not respond."));
+    }
+    throw new Error(tr("The server did not respond."));
+  } finally {
+    clearTimeout(timer);
+  }
   if (!resp.ok) {
     let detail = `HTTP ${resp.status}`;
     let code = "";
@@ -167,7 +183,14 @@ async function initApp() {
   if (location.search.includes("token=")) {
     history.replaceState({}, document.title, location.pathname);
   }
-  const data = await api("/api/bootstrap");
+  let data;
+  try {
+    data = await api("/api/bootstrap");
+  } catch (err) {
+    const list = document.getElementById("engineStatusList");
+    if (list) list.textContent = tr("No response from the server.");
+    return;
+  }
   state.projects = data.projects || [];
   state.agents = data.agents || [];
   state.skills = data.skills || [];
@@ -182,7 +205,11 @@ async function initApp() {
   renderProjects();
   renderEngineChrome();
   populateAgentDropdowns();
-  await loadTasks();
+  try {
+    await loadTasks();
+  } catch (err) {
+    showBoardError(err);
+  }
   refreshDiagnostics();
   connectWebSocket();
   refreshUpdateStatus();
@@ -443,12 +470,26 @@ function applyEngineDiagnostics(d) {
   });
 }
 
+function markEnginesUnresponsive() {
+  const text = tr("No response from the server.");
+  activeEngineCatalog().forEach((engine) => {
+    const dot = document.getElementById(`dot-${engine.id}`);
+    const meta = document.getElementById(`meta-${engine.id}`);
+    if (!dot || !meta) return;
+    dot.className = "status-dot offline";
+    meta.textContent = text;
+    meta.title = text;
+  });
+}
+
 async function refreshDiagnostics() {
   try {
-    const d = await api("/api/diagnostics");
+    const d = await api("/api/diagnostics", { timeoutMs: 12000 });
     state.diagnostics = d;
     applyEngineDiagnostics(d);
-  } catch (_) {}
+  } catch (err) {
+    markEnginesUnresponsive();
+  }
 }
 
 function engineLabel(engineId) {
@@ -484,12 +525,26 @@ function renderProjects() {
   }
 }
 
+function showBoardError(err) {
+  const board = document.getElementById("boardContainer");
+  if (!board) return;
+  board.innerHTML = "";
+  const banner = document.createElement("div");
+  banner.className = "update-banner";
+  banner.textContent = tr("Could not load the board: {error}").replace("{error}", err && err.message ? err.message : tr("The server did not respond."));
+  board.appendChild(banner);
+}
+
 async function selectProject(projectId) {
   state.activeProjectId = projectId;
   localStorage.setItem("aicc_project_id", projectId);
   toggleMobileSidebar(false);
   renderProjects();
-  await loadTasks();
+  try {
+    await loadTasks();
+  } catch (err) {
+    showBoardError(err);
+  }
 }
 
 function populateAgentDropdowns() {
@@ -812,7 +867,13 @@ function browseForInput(inputId, afterPickCallback) {
 /* Task Drawer */
 async function openTaskDrawer(taskId) {
   state.activeTaskId = taskId;
-  const detail = await api(`/api/tasks/${taskId}/detail`);
+  let detail;
+  try {
+    detail = await api(`/api/tasks/${taskId}/detail`);
+  } catch (err) {
+    alert(tr("Could not open the card: {error}").replace("{error}", err.message));
+    return;
+  }
   state.activeTaskDetail = detail;
   document.getElementById("taskDrawerBackdrop").classList.add("open");
   syncDrawerHeader();
@@ -1962,7 +2023,7 @@ async function checkForUpdates() {
   if (message) message.textContent = tr("Checking for updates...");
   try {
     await saveUpdatePrefs();
-    renderUpdateStatus(await api("/api/updates/check", { method: "POST" }));
+    renderUpdateStatus(await api("/api/updates/check", { method: "POST", timeoutMs: 180000 }));
   } catch (err) {
     if (message) message.textContent = tr("Could not check for updates: {error}").replace("{error}", err.message);
   } finally {
@@ -1974,7 +2035,7 @@ async function installUpdate() {
   const message = document.getElementById("updateMessage");
   if (message) message.textContent = tr("Installing update...");
   try {
-    const info = await api("/api/updates/install", { method: "POST", body: JSON.stringify({ restart: true }) });
+    const info = await api("/api/updates/install", { method: "POST", timeoutMs: 180000, body: JSON.stringify({ restart: true }) });
     renderUpdateStatus(info);
     if (info.restarting && message) message.textContent = tr("The board will restart.");
   } catch (err) {
@@ -1984,7 +2045,7 @@ async function installUpdate() {
 
 async function rollbackUpdate() {
   try {
-    const info = await api("/api/updates/rollback", { method: "POST", body: JSON.stringify({ restart: true }) });
+    const info = await api("/api/updates/rollback", { method: "POST", timeoutMs: 180000, body: JSON.stringify({ restart: true }) });
     renderUpdateStatus(info);
   } catch (err) {
     const message = document.getElementById("updateMessage");

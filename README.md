@@ -80,6 +80,8 @@ The permission mode is set on the card and on the agent:
 | Auto-edit files | File edits proceed. PowerShell still asks. |
 | Full autopilot | The agent runs without pauses. |
 
+A Cursor run also passes `--trust` for the project folder you added, so print mode does not stop on the workspace trust prompt. That flag does not skip edit approvals. Antigravity has no such flag: the board records the same folder in Antigravity's trusted workspaces before launch. Codex and Claude Code still start without a trust flag. Codex warns when a project's own settings stay off, and Claude Code skips project permission rules until you accept its prompt once; the card explains either message.
+
 If a run dies while a card sits in **Waiting for approval** (the board was restarted, or the engine failed), Stop or a new run clears that card so it can be retried. The error text stays on the card.
 
 Local Qwen can list files, read them, search code, show `git diff`, write, replace a snippet, and run PowerShell. It will not open a path outside the task's working folders.

@@ -87,6 +87,9 @@ def build_codex_command(
     for extra_dir in add_dirs or []:
         if extra_dir.strip():
             cmd.extend(["--add-dir", extra_dir.strip()])
+    # --trust on codex exec persists project trust and lets that project's MCP
+    # servers run outside the sandbox. The exec itself still starts without it,
+    # so the board does not pass the flag. A leftover warning is explained on the card.
     if permission_mode in ("full_auto", "auto_edit"):
         cmd.append("--full-auto")
     elif permission_mode == "read_only":
@@ -159,9 +162,79 @@ def build_cursor_command(
     elif permission_mode in ("full_auto", "auto_edit"):
         cmd.extend(["--force", "--approve-mcps"])
 
-    if extra_args.strip():
-        cmd.extend(shlex.split(extra_args.strip(), posix=False))
+    # --trust only skips the workspace-trust prompt. It is not --force / --yolo,
+    # so read-only and ask runs stay on their own permission flags.
+    extra = shlex.split(extra_args.strip(), posix=False) if extra_args.strip() else []
+    if "--trust" not in extra:
+        cmd.append("--trust")
+    cmd.extend(extra)
     return cmd
+
+
+def cli_trust_note(engine: str, output: str) -> str:
+    """Explain a non-interactive trust failure. Empty when the output is not one."""
+    lowered = (output or "").lower()
+    if not any(marker in lowered for marker in _TRUST_MARKERS):
+        return ""
+    if engine == "cursor":
+        return tr(
+            "Cursor stopped because this folder is not trusted. The board passes --trust for a project you added. If Cursor still refuses, update the Cursor CLI, or run agent once in that folder and accept the trust prompt."
+        )
+    if engine == "claude":
+        return tr(
+            "Claude Code did not apply this folder's project permissions because the workspace is not trusted. Open Claude Code in the folder once and accept the trust prompt."
+        )
+    if engine == "codex":
+        return tr(
+            "Codex left this project's own settings turned off because the folder is not trusted. The run can continue. To load them, trust the project in Codex; that also allows the project's MCP servers to run outside the sandbox."
+        )
+    if engine == "antigravity":
+        return tr(
+            "Antigravity stopped to ask whether this folder is trusted, and the board cannot answer that prompt. The board records a project you added as trusted for Antigravity. If this message remains, open agy once in the folder and accept the prompt."
+        )
+    return ""
+
+
+_TRUST_MARKERS = (
+    "workspace trust required",
+    "do you trust the contents of this directory",
+    "do you trust the contents of this project",
+    "this workspace has not been trusted",
+    "workspace not trusted",
+    "untrusted project-local configuration is disabled",
+    "marked as untrusted",
+)
+
+
+def trust_antigravity_workspace(folder: str, settings_path: Optional[Path] = None) -> bool:
+    """Remember a folder the user added, so agy does not block on its trust prompt.
+
+    Antigravity has no --trust flag. It matches trustedWorkspaces by the exact
+    launch path. A settings file that is not plain JSON is left unchanged.
+    """
+    target = settings_path or (Path.home() / ".gemini" / "antigravity-cli" / "settings.json")
+    folder_text = str(Path(folder).resolve())
+    data: dict[str, Any] = {}
+    if target.is_file():
+        try:
+            loaded = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return False
+        if not isinstance(loaded, dict):
+            return False
+        data = loaded
+    trusted = data.get("trustedWorkspaces")
+    if not isinstance(trusted, list):
+        trusted = []
+    if folder_text not in [str(item) for item in trusted]:
+        trusted.append(folder_text)
+    data["trustedWorkspaces"] = trusted
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        return False
+    return True
 
 
 def read_only_cli_enforced(engine: str) -> bool:
@@ -316,6 +389,21 @@ async def run_antigravity_via_ls(
         return msg, conv_id
 
 
+async def _snapshot_dirs(dirs: list[str], on_event: EventCallback):
+    await on_event("status", {"detail": tr("Snapshotting the working folders...")})
+    snapshot = await asyncio.to_thread(take_snapshot, dirs)
+    if snapshot.available:
+        detail = tr("Snapshot ready.") if snapshot.mode == "git" else tr("Snapshot ready ({count} files).", count=snapshot.file_count)
+        if snapshot.git_root is not None and any((snapshot.git_root / name).is_dir() for name in ("storage", ".worktrees")):
+            detail += " " + tr("Cache folders such as storage and .worktrees are not included in the snapshot.")
+        if snapshot.skipped_large:
+            detail += " " + tr("Some large files were not snapshotted and cannot be reverted automatically.")
+        await on_event("status", {"detail": detail})
+    else:
+        await on_event("status", {"detail": snapshot.warning or tr("Automatic revert is not available for this run.")})
+    return snapshot
+
+
 async def run_cli_engine(
     *,
     engine: str,
@@ -396,7 +484,7 @@ async def run_cli_engine(
         if not approved:
             return (tr("The user rejected the {engine} run. Note: {note}", engine=engine, note=note or tr("no comment")), session_id)
         effective_mode = "full_auto"
-        snapshot = take_snapshot(effective_dirs)
+        snapshot = await _snapshot_dirs(effective_dirs, on_event)
 
     if permission_mode == "read_only":
         if read_only_cli_enforced(engine):
@@ -409,9 +497,12 @@ async def run_cli_engine(
                 + "\n\n"
                 + prompt
             )
-        snapshot = take_snapshot(effective_dirs)
+        snapshot = await _snapshot_dirs(effective_dirs, on_event)
 
     cmd = _make_cmd(prompt, effective_mode)
+
+    if engine == "antigravity":
+        trust_antigravity_workspace(primary_cwd)
 
     await on_event("status", {"detail": tr("Starting {program} in {folder}...", program=Path(cmd[0]).name, folder=primary_cwd)})
     try:
@@ -422,16 +513,21 @@ async def run_cli_engine(
             register_pid=register_pid,
         )
     except Exception:
-        if snapshot is not None:
-            snapshot.restore()
+        if snapshot is not None and snapshot.available:
+            await asyncio.to_thread(snapshot.restore)
         raise
 
     final_session = new_session or session_id
-    if snapshot is not None:
-        diff_text = snapshot.unified_diff()
+    trust_note = cli_trust_note(engine, output or "")
+    if trust_note:
+        output = trust_note + "\n\n" + (output or "")
+    if snapshot is not None and not snapshot.available and snapshot.warning:
+        output = (output or "") + "\n\n" + snapshot.warning
+    if snapshot is not None and snapshot.available:
+        diff_text = await asyncio.to_thread(snapshot.unified_diff)
         if permission_mode == "read_only":
             if diff_text.strip():
-                snapshot.restore()
+                await asyncio.to_thread(snapshot.restore)
                 if read_only_cli_enforced(engine):
                     output += "\n\n" + tr("Read-only mode reverted file changes the CLI still wrote.")
                 else:
@@ -448,7 +544,7 @@ async def run_cli_engine(
                     {"diff": diff_text, "cwd": primary_cwd, "work_dirs": effective_dirs},
                 )
                 if not keep:
-                    snapshot.restore()
+                    await asyncio.to_thread(snapshot.restore)
                     return (
                         tr("Changes were reverted. Note: {note}", note=keep_note or tr("no comment")),
                         final_session,
