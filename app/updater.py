@@ -22,6 +22,12 @@ from .version import VERSION
 GITHUB_REPO = os.environ.get("AICC_UPDATE_REPO", "magne1906/AI-Command-Center")
 DEFAULT_BRANCH = "main"
 DEFAULT_INTERVAL_HOURS = 6
+# sysexits EX_TEMPFAIL. start.bat / start.ps1 / start.sh loop on this code.
+RESTART_EXIT_CODE = 75
+SUPERVISED_ENV = "AICC_SUPERVISED"
+_CREATE_NEW_CONSOLE = 0x00000010
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 _VERSION_RE = re.compile(r"""VERSION\s*=\s*["']([^"']+)["']""")
 
 
@@ -420,8 +426,57 @@ def restart_argv(host: str, port: int) -> list[str]:
     return [sys.executable, "main.py", "--host", host, "--port", str(port)]
 
 
+def is_supervised(env: Optional[dict[str, str]] = None) -> bool:
+    """True when start.bat, start.ps1, or start.sh will restart us in this console."""
+    source = os.environ if env is None else env
+    return str(source.get(SUPERVISED_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def restart_exit_code(env: Optional[dict[str, str]] = None) -> int:
+    """75 asks the launcher to start main.py again. 0 is for the detached fallback."""
+    return RESTART_EXIT_CODE if is_supervised(env) else 0
+
+
+def windows_restart_creationflags(*, breakaway: bool) -> int:
+    """A new console, broken out of the parent's job when Windows allows it."""
+    flags = _CREATE_NEW_CONSOLE | _CREATE_NEW_PROCESS_GROUP
+    if breakaway:
+        flags |= _CREATE_BREAKAWAY_FROM_JOB
+    return flags
+
+
+def _popen_detached(cmd: list[str], cwd: str) -> None:
+    if os.name != "nt":
+        subprocess.Popen(
+            cmd,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        return
+    last_error: Optional[OSError] = None
+    for breakaway in (True, False):
+        try:
+            subprocess.Popen(
+                cmd,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=windows_restart_creationflags(breakaway=breakaway),
+                close_fds=True,
+            )
+            return
+        except OSError as exc:
+            last_error = exc
+    if last_error is not None:
+        raise last_error
+
+
 def launch_restart(host: str, port: int, root: Path) -> None:
-    """Wait until the current process frees the port, then start main.py again."""
+    """Fallback when no launcher is waiting: a detached helper starts main.py."""
     helper = (
         "import os, socket, subprocess, sys, time\n"
         "host, port, root = sys.argv[1], int(sys.argv[2]), sys.argv[3]\n"
@@ -437,25 +492,31 @@ def launch_restart(host: str, port: int, root: Path) -> None:
         "    if not busy:\n"
         "        break\n"
         "    time.sleep(0.25)\n"
-        "kwargs = {'cwd': root}\n"
-        "if os.name == 'nt':\n"
-        "    kwargs['creationflags'] = getattr(subprocess, 'DETACHED_PROCESS', 0) | getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)\n"
+        "cmd = [sys.executable, 'main.py', '--host', host, '--port', str(port)]\n"
+        "if os.name != 'nt':\n"
+        "    subprocess.Popen(cmd, cwd=root, start_new_session=True)\n"
         "else:\n"
-        "    kwargs['start_new_session'] = True\n"
-        "subprocess.Popen([sys.executable, 'main.py', '--host', host, '--port', str(port)], **kwargs)\n"
+        "    new_console, new_group, breakaway = 0x00000010, 0x00000200, 0x01000000\n"
+        "    last = None\n"
+        "    for flags in (new_console | new_group | breakaway, new_console | new_group):\n"
+        "        try:\n"
+        "            subprocess.Popen(cmd, cwd=root, creationflags=flags, close_fds=True)\n"
+        "            last = None\n"
+        "            break\n"
+        "        except OSError as exc:\n"
+        "            last = exc\n"
+        "    if last is not None:\n"
+        "        raise last\n"
     )
-    kwargs: dict[str, Any] = {
-        "cwd": str(root),
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-        "start_new_session": True,
-    }
-    if os.name == "nt":
-        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        kwargs["creationflags"] = flags
-        kwargs.pop("start_new_session", None)
-    subprocess.Popen([sys.executable, "-c", helper, host, str(port), str(root)], **kwargs)
+    _popen_detached([sys.executable, "-c", helper, host, str(port), str(root)], str(root))
+
+
+def prepare_restart(host: str, port: int, root: Path, env: Optional[dict[str, str]] = None) -> int:
+    """Supervised launchers restart in-process. Everyone else gets the helper."""
+    if is_supervised(env):
+        return RESTART_EXIT_CODE
+    launch_restart(host, port, root)
+    return 0
 
 
 def status_from_git(info: dict[str, Any]) -> dict[str, Any]:
@@ -794,7 +855,7 @@ def install_update(
         },
     )
     if restart:
-        launch_restart(host, port, root)
+        prepare_restart(host, port, root)
     refreshed = public_status(db, root)
     refreshed["restarting"] = restart
     refreshed["pip_needed"] = pip_needed
@@ -812,7 +873,7 @@ def rollback_update(db: Any, root: Path, *, busy: bool, restart: bool = False, h
     notice = describe_install(version, git_commit(root), [tr("Restored the previous version.")])
     db.set_settings({"update_notice": json.dumps(notice, ensure_ascii=False)})
     if restart:
-        launch_restart(host, port, root)
+        prepare_restart(host, port, root)
     payload = public_status(db, root)
     payload["restarting"] = restart
     return payload
@@ -845,7 +906,7 @@ async def update_supervisor(app: Any) -> None:
                 await app.state.manager.broadcast("update_status", status)
                 if status.get("restarting"):
                     await asyncio.sleep(0.4)
-                    os._exit(0)
+                    os._exit(restart_exit_code())
             except Exception:
                 pass
         await asyncio.sleep(hours * 3600)

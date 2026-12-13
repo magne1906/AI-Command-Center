@@ -2103,24 +2103,55 @@ async function checkForUpdates() {
   }
 }
 
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForBoardRestart(info) {
+  if (!info || !info.restarting) return;
+  const message = document.getElementById("updateMessage");
+  if (message) message.textContent = tr("The board will restart.");
+  await sleepMs(700);
+  const deadline = Date.now() + 90000;
+  let sawDown = false;
+  while (Date.now() < deadline) {
+    if (message) message.textContent = tr("Waiting for the board to come back...");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    try {
+      const resp = await fetch("/api/bootstrap", { cache: "no-store", signal: controller.signal });
+      if (resp.ok && sawDown) {
+        location.reload();
+        return;
+      }
+    } catch (_) {
+      sawDown = true;
+    } finally {
+      clearTimeout(timer);
+    }
+    await sleepMs(500);
+  }
+}
+
 async function installUpdate() {
   const message = document.getElementById("updateMessage");
   if (message) message.textContent = tr("Installing update...");
   try {
     const info = await api("/api/updates/install", { method: "POST", timeoutMs: 180000, body: JSON.stringify({ restart: true }) });
     renderUpdateStatus(info);
-    if (info.restarting && message) message.textContent = tr("The board will restart.");
+    await waitForBoardRestart(info);
   } catch (err) {
     if (message) message.textContent = err.message;
   }
 }
 
 async function rollbackUpdate() {
+  const message = document.getElementById("updateMessage");
   try {
     const info = await api("/api/updates/rollback", { method: "POST", timeoutMs: 180000, body: JSON.stringify({ restart: true }) });
     renderUpdateStatus(info);
+    await waitForBoardRestart(info);
   } catch (err) {
-    const message = document.getElementById("updateMessage");
     if (message) message.textContent = err.message;
   }
 }

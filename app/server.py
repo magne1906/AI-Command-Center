@@ -25,6 +25,7 @@ from .updater import (
     install_root_of,
     install_update,
     public_status,
+    restart_exit_code,
     rollback_update,
     update_supervisor,
 )
@@ -255,7 +256,7 @@ def _render_remote_login_html() -> str:
 
 async def _exit_after_response() -> None:
     await asyncio.sleep(0.5)
-    os._exit(0)
+    os._exit(restart_exit_code())
 
 
 def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> FastAPI:
