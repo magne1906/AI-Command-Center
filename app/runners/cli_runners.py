@@ -316,6 +316,21 @@ async def run_antigravity_via_ls(
         return msg, conv_id
 
 
+async def _snapshot_dirs(dirs: list[str], on_event: EventCallback):
+    await on_event("status", {"detail": tr("Snapshotting the working folders...")})
+    snapshot = await asyncio.to_thread(take_snapshot, dirs)
+    if snapshot.available:
+        detail = tr("Snapshot ready.") if snapshot.mode == "git" else tr("Snapshot ready ({count} files).", count=snapshot.file_count)
+        if snapshot.git_root is not None and any((snapshot.git_root / name).is_dir() for name in ("storage", ".worktrees")):
+            detail += " " + tr("Cache folders such as storage and .worktrees are not included in the snapshot.")
+        if snapshot.skipped_large:
+            detail += " " + tr("Some large files were not snapshotted and cannot be reverted automatically.")
+        await on_event("status", {"detail": detail})
+    else:
+        await on_event("status", {"detail": snapshot.warning or tr("Automatic revert is not available for this run.")})
+    return snapshot
+
+
 async def run_cli_engine(
     *,
     engine: str,
@@ -396,7 +411,7 @@ async def run_cli_engine(
         if not approved:
             return (tr("The user rejected the {engine} run. Note: {note}", engine=engine, note=note or tr("no comment")), session_id)
         effective_mode = "full_auto"
-        snapshot = take_snapshot(effective_dirs)
+        snapshot = await _snapshot_dirs(effective_dirs, on_event)
 
     if permission_mode == "read_only":
         if read_only_cli_enforced(engine):
@@ -409,7 +424,7 @@ async def run_cli_engine(
                 + "\n\n"
                 + prompt
             )
-        snapshot = take_snapshot(effective_dirs)
+        snapshot = await _snapshot_dirs(effective_dirs, on_event)
 
     cmd = _make_cmd(prompt, effective_mode)
 
@@ -422,16 +437,18 @@ async def run_cli_engine(
             register_pid=register_pid,
         )
     except Exception:
-        if snapshot is not None:
-            snapshot.restore()
+        if snapshot is not None and snapshot.available:
+            await asyncio.to_thread(snapshot.restore)
         raise
 
     final_session = new_session or session_id
-    if snapshot is not None:
-        diff_text = snapshot.unified_diff()
+    if snapshot is not None and not snapshot.available and snapshot.warning:
+        output = (output or "") + "\n\n" + snapshot.warning
+    if snapshot is not None and snapshot.available:
+        diff_text = await asyncio.to_thread(snapshot.unified_diff)
         if permission_mode == "read_only":
             if diff_text.strip():
-                snapshot.restore()
+                await asyncio.to_thread(snapshot.restore)
                 if read_only_cli_enforced(engine):
                     output += "\n\n" + tr("Read-only mode reverted file changes the CLI still wrote.")
                 else:
@@ -448,7 +465,7 @@ async def run_cli_engine(
                     {"diff": diff_text, "cwd": primary_cwd, "work_dirs": effective_dirs},
                 )
                 if not keep:
-                    snapshot.restore()
+                    await asyncio.to_thread(snapshot.restore)
                     return (
                         tr("Changes were reverted. Note: {note}", note=keep_note or tr("no comment")),
                         final_session,
