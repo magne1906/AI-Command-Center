@@ -15,6 +15,7 @@ import httpx
 from ..git_tools import kill_process_tree_windows
 from ..i18n import tr
 from ..work_snapshot import take_snapshot
+from .win_launch import prepare_launch
 
 ApprovalCallback = Callable[[str, str, dict[str, Any]], Awaitable[tuple[bool, str]]]
 EventCallback = Callable[[str, dict[str, Any]], Awaitable[None]]
@@ -30,7 +31,7 @@ def build_agy_command(
     extra_args: str = "",
     add_dirs: Optional[list[str]] = None,
 ) -> list[str]:
-    cmd = [agy_bin, "-p", prompt, "--output-format", "text"]
+    cmd = [agy_bin, "-p", "--output-format", "text"]
     if model.strip():
         cmd.extend(["--model", model.strip()])
     if session_id.strip():
@@ -44,6 +45,7 @@ def build_agy_command(
         cmd.append("--sandbox")
     if extra_args.strip():
         cmd.extend(shlex.split(extra_args.strip(), posix=False))
+    cmd.append(prompt)
     return cmd
 
 
@@ -56,7 +58,7 @@ def build_claude_command(
     extra_args: str = "",
     add_dirs: Optional[list[str]] = None,
 ) -> list[str]:
-    cmd = [claude_bin, "-p", prompt, "--output-format", "text"]
+    cmd = [claude_bin, "-p", "--output-format", "text"]
     if model.strip():
         cmd.extend(["--model", model.strip()])
     if session_id.strip():
@@ -70,6 +72,7 @@ def build_claude_command(
         cmd.append("--dangerously-skip-permissions")
     if extra_args.strip():
         cmd.extend(shlex.split(extra_args.strip(), posix=False))
+    cmd.append(prompt)
     return cmd
 
 
@@ -150,9 +153,9 @@ def build_cursor_command(
 ) -> list[str]:
     exe_name = Path(cursor_bin).stem.lower()
     if exe_name == "cursor":
-        cmd = [cursor_bin, "agent", "-p", prompt, "--output-format", "text"]
+        cmd = [cursor_bin, "agent", "-p", "--output-format", "text"]
     else:
-        cmd = [cursor_bin, "-p", prompt, "--output-format", "text"]
+        cmd = [cursor_bin, "-p", "--output-format", "text"]
 
     if model.strip():
         cmd.extend(["--model", model.strip()])
@@ -164,10 +167,13 @@ def build_cursor_command(
 
     # --trust only skips the workspace-trust prompt. It is not --force / --yolo,
     # so read-only and ask runs stay on their own permission flags.
+    # The prompt is last so a Windows shim cannot eat --trust when it stops
+    # at the first newline. The launch step also avoids cmd.exe for .CMD files.
     extra = shlex.split(extra_args.strip(), posix=False) if extra_args.strip() else []
     if "--trust" not in extra:
         cmd.append("--trust")
     cmd.extend(extra)
+    cmd.append(prompt)
     return cmd
 
 
@@ -276,10 +282,10 @@ async def _run_streaming_subprocess(
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue[Optional[str]] = asyncio.Queue()
 
-    # On Windows .cmd/.bat/.ps1 wrappers require shell or cmd /c when invoked via Popen
-    use_cmd = cmd
-    if os.name == "nt" and cmd[0].lower().endswith((".cmd", ".bat")):
-        use_cmd = ["cmd.exe", "/c"] + cmd
+    # A .CMD shim goes through cmd.exe, which ends the command at the first
+    # newline. prepare_launch runs node.exe directly when the install layout
+    # allows it, so the composed prompt stays one argument.
+    use_cmd, env = prepare_launch(cmd, windows=(os.name == "nt"))
 
     proc = subprocess.Popen(
         use_cmd,
@@ -291,6 +297,7 @@ async def _run_streaming_subprocess(
         encoding="utf-8",
         errors="replace",
         bufsize=1,
+        env=env,
     )
     register_pid(proc.pid)
 
