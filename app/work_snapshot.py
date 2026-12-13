@@ -113,6 +113,55 @@ def _too_many_bytes() -> str:
     )
 
 
+def _snapshot_megabytes() -> int:
+    return MAX_SNAPSHOT_BYTES // (1024 * 1024)
+
+
+def _git_status_failed() -> str:
+    return tr(
+        "Git status could not be read, so the board did not snapshot this repository. Automatic revert is not available for this run. Git can still roll back tracked files to the last commit."
+    )
+
+
+def _git_changed_bytes() -> str:
+    return tr(
+        "There is more than {megabytes} MB of changed or untracked text, so the board did not keep a full snapshot. Automatic revert is not available for this run. Git can still roll back tracked files to the last commit.",
+        megabytes=_snapshot_megabytes(),
+    )
+
+
+def _git_untracked_bytes() -> str:
+    return tr(
+        "Some untracked files were left out of the snapshot because they exceed {megabytes} MB. The board can still revert tracked files and remove files the agent adds. Git can roll back tracked files to the last commit.",
+        megabytes=_snapshot_megabytes(),
+    )
+
+
+def _too_many_changed_files(count: int) -> str:
+    return tr(
+        "There are more than {count} changed or untracked files, so the board did not keep a full snapshot. Automatic revert is not available for this run. Git can still roll back tracked files to the last commit.",
+        count=count,
+    )
+
+
+def _read_for_snapshot(path: Path, total: int) -> tuple[Optional[bytes], int, str]:
+    """Return file bytes, the new total, and '' | 'large' | 'cap' | 'missing'."""
+    if not path.is_file():
+        return None, total, "missing"
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return None, total, "missing"
+    if size > MAX_FILE_BYTES:
+        return None, total, "large"
+    if total + size > MAX_SNAPSHOT_BYTES:
+        return None, total, "cap"
+    try:
+        return path.read_bytes(), total + size, ""
+    except OSError:
+        return None, total, "missing"
+
+
 def _take_file_snapshot(snap: WorkSnapshot) -> WorkSnapshot:
     total = 0
     for root in snap.roots:
@@ -254,47 +303,52 @@ def _take_git_snapshot(snap: WorkSnapshot, git_root: Path) -> WorkSnapshot:
     except subprocess.TimeoutExpired:
         return _skip(snap, tr("Reading git status took too long. Automatic revert is not available for this run."))
     except (OSError, subprocess.CalledProcessError):
-        return _take_file_snapshot(snap)
+        # A detected git repo must not fall back to reading the whole tree.
+        # That walk is what reports a 64 MB project cap on a repository.
+        return _skip(snap, _git_status_failed())
 
     if len(entries) > MAX_SNAPSHOT_FILES:
-        return _skip(snap, _too_many_files(MAX_SNAPSHOT_FILES))
+        return _skip(snap, _too_many_changed_files(len(entries)))
+
+    tracked = [(status, path) for status, path in entries if status != "??"]
+    untracked = [path for status, path in entries if status == "??"]
+    if len(tracked) > MAX_DIRTY_FILES:
+        return _skip(snap, _too_many_changed_files(len(tracked)))
 
     total = 0
-    tracked_dirty = 0
-    for status, path in entries:
-        full = git_root / path
-        if status == "??":
-            snap.untracked.add(path)
-        else:
-            tracked_dirty += 1
-            if tracked_dirty > MAX_DIRTY_FILES:
-                return _skip(snap, _too_many_files(MAX_DIRTY_FILES))
-        if not full.is_file():
-            if status != "??":
-                snap.dirty[path] = None
-            continue
-        try:
-            size = full.stat().st_size
-        except OSError:
-            if status != "??":
-                snap.dirty[path] = None
-            continue
-        if size > MAX_FILE_BYTES:
+    tracked_overflow = False
+    for _status, path in tracked:
+        content, total, outcome = _read_for_snapshot(git_root / path, total)
+        if outcome == "cap":
+            tracked_overflow = True
+            break
+        if outcome == "large":
             snap.skipped_large.append(path)
             continue
-        if total + size > MAX_SNAPSHOT_BYTES:
-            return _skip(snap, _too_many_bytes())
-        try:
-            content = full.read_bytes()
-        except OSError:
+        if outcome == "missing":
+            snap.dirty[path] = None
             continue
-        total += size
-        if status == "??":
-            snap.files[path] = content
-        else:
+        if content is not None:
             snap.dirty[path] = content
+    if tracked_overflow:
+        return _skip(snap, _git_changed_bytes())
+
+    untracked_overflow = False
+    for path in untracked:
+        snap.untracked.add(path)
+        content, total, outcome = _read_for_snapshot(git_root / path, total)
+        if outcome == "cap":
+            untracked_overflow = True
+            continue
+        if outcome == "large":
+            snap.skipped_large.append(path)
+            continue
+        if content is not None:
+            snap.files[path] = content
     snap.file_count = len(entries)
     snap.available = True
+    if untracked_overflow:
+        snap.warning = _git_untracked_bytes()
     return snap
 
 
@@ -506,8 +560,14 @@ def _git_toplevel(path: Path) -> Optional[Path]:
         return None
     if result.returncode != 0:
         return None
-    text = result.stdout.strip()
-    return Path(text) if text else None
+    text = result.stdout.strip().strip('"')
+    if not text:
+        return None
+    candidate = Path(text)
+    try:
+        return candidate.resolve()
+    except OSError:
+        return candidate
 
 
 def _skip(snap: WorkSnapshot, warning: str) -> WorkSnapshot:
@@ -536,10 +596,11 @@ def _decode(data: bytes) -> Optional[str]:
 
 def _is_inside(path: Path, root: Path) -> bool:
     try:
-        path.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
+        left = os.path.normcase(os.path.normpath(str(path.resolve())))
+        right = os.path.normcase(os.path.normpath(str(root.resolve())))
+    except OSError:
         return False
+    return left == right or left.startswith(right + os.sep)
 
 
 def _is_inside_any(path: Path, roots: list[Path]) -> bool:

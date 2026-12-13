@@ -31,7 +31,9 @@ def build_agy_command(
     extra_args: str = "",
     add_dirs: Optional[list[str]] = None,
 ) -> list[str]:
-    cmd = [agy_bin, "-p", "--output-format", "text"]
+    # agy -p takes the next argument as the prompt. Every other flag has to
+    # come first, then -p and the prompt as its own argument so newlines survive.
+    cmd = [agy_bin, "--output-format", "text"]
     if model.strip():
         cmd.extend(["--model", model.strip()])
     if session_id.strip():
@@ -45,7 +47,7 @@ def build_agy_command(
         cmd.append("--sandbox")
     if extra_args.strip():
         cmd.extend(shlex.split(extra_args.strip(), posix=False))
-    cmd.append(prompt)
+    cmd.extend(["-p", prompt])
     return cmd
 
 
@@ -414,6 +416,8 @@ async def _snapshot_dirs(dirs: list[str], on_event: EventCallback):
             detail += " " + tr("Cache folders such as storage and .worktrees are not included in the snapshot.")
         if snapshot.skipped_large:
             detail += " " + tr("Some large files were not snapshotted and cannot be reverted automatically.")
+        if snapshot.warning:
+            detail += " " + snapshot.warning
         await on_event("status", {"detail": detail})
     else:
         await on_event("status", {"detail": snapshot.warning or tr("Automatic revert is not available for this run.")})
@@ -540,7 +544,7 @@ async def run_cli_engine(
     trust_note = cli_trust_note(engine, output or "")
     if trust_note:
         output = trust_note + "\n\n" + (output or "")
-    if snapshot is not None and not snapshot.available and snapshot.warning:
+    if snapshot is not None and snapshot.warning:
         output = (output or "") + "\n\n" + snapshot.warning
     if snapshot is not None and snapshot.available:
         diff_text = await asyncio.to_thread(snapshot.unified_diff)
