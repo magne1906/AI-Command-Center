@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,6 +43,7 @@ class RunManager:
         self._connections: set[WebSocket] = set()
         self._active_runs: dict[str, ActiveRun] = {}
         self._approval_Waiters: dict[str, asyncio.Future[tuple[bool, str]]] = {}
+        self._model_probe_cache: Optional[tuple[str, float, dict[str, Any]]] = None
         self.recover_stuck_tasks()
 
     def refresh_settings_from_db(self) -> None:
@@ -95,7 +97,7 @@ class RunManager:
 
     async def get_diagnostics(self) -> dict[str, Any]:
         self.refresh_settings_from_db()
-        lm_status = await fetch_lm_studio_models(self.settings.lm_studio_url, self.settings.lm_studio_api_key)
+        lm_status = await self._model_probe()
         return {
             "antigravity": {
                 "available": bool(self.settings.agy_bin or self.settings.antigravity_ls_address),
@@ -128,8 +130,24 @@ class RunManager:
                 "models": lm_status.get("models", []),
                 "recommended": self.settings.default_qwen_model or lm_status.get("recommended", ""),
                 "error": lm_status.get("error", ""),
+                "error_kind": lm_status.get("error_kind") or "",
             },
         }
+
+    async def _model_probe(self) -> dict[str, Any]:
+        """Short, shared status probe. Repeated panel refreshes reuse it for a few seconds."""
+        key = f"{self.settings.lm_studio_url}\n{self.settings.lm_studio_api_key}"
+        now = time.monotonic()
+        cached = self._model_probe_cache
+        if cached is not None and cached[0] == key and now - cached[1] < 5:
+            return cached[2]
+        status = await fetch_lm_studio_models(
+            self.settings.lm_studio_url,
+            self.settings.lm_studio_api_key,
+            status_probe=True,
+        )
+        self._model_probe_cache = (key, time.monotonic(), status)
+        return status
 
     def _resolve_task_work_dirs(self, project: dict[str, Any], task: dict[str, Any], agent: dict[str, Any]) -> list[str]:
         proj_root = Path(project["path"]).resolve()

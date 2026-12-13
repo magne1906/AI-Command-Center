@@ -96,10 +96,9 @@ async function api(path, options = {}) {
   try {
     resp = await fetch(path, opts);
   } catch (err) {
-    if (err && err.name === "AbortError") {
-      throw new Error(tr("The server did not respond."));
-    }
-    throw new Error(tr("The server did not respond."));
+    const error = new Error(tr("The server did not respond."));
+    error.timedOut = Boolean(err && err.name === "AbortError");
+    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -373,7 +372,9 @@ function engineStatusText(engineId, diag) {
     return row.available ? (row.ls_connected ? "LS + CLI" : tr("agy ready")) : tr("not found");
   }
   if (engineId === "qwen") {
-    return row.available ? row.recommended || tr("online") : tr("server off");
+    if (row.available) return row.recommended || tr("online");
+    if (row.error_kind === "timeout") return tr("not running");
+    return tr("server off");
   }
   if (engineId === "openai_api") {
     return "OpenAI / FreeLLMAPI";
@@ -454,7 +455,7 @@ function applyEngineDiagnostics(d) {
     const label = engineStatusText(engine.id, d);
     dot.className = "status-dot " + (row.available ? "online" : "offline");
     meta.textContent = label;
-    meta.title = label;
+    meta.title = engine.id === "qwen" && row.error ? row.error : label;
   });
 
   const sel = document.getElementById("detectedQwenModels");
@@ -482,12 +483,29 @@ function markEnginesUnresponsive() {
   });
 }
 
+function markEnginesStillChecking() {
+  if (state.diagnostics) return;
+  const text = tr("checking...");
+  activeEngineCatalog().forEach((engine) => {
+    const dot = document.getElementById(`dot-${engine.id}`);
+    const meta = document.getElementById(`meta-${engine.id}`);
+    if (!dot || !meta) return;
+    dot.className = "status-dot";
+    meta.textContent = text;
+    meta.title = text;
+  });
+}
+
 async function refreshDiagnostics() {
   try {
-    const d = await api("/api/diagnostics", { timeoutMs: 12000 });
+    const d = await api("/api/diagnostics", { timeoutMs: 8000 });
     state.diagnostics = d;
     applyEngineDiagnostics(d);
   } catch (err) {
+    if (err && err.timedOut) {
+      markEnginesStillChecking();
+      return;
+    }
     markEnginesUnresponsive();
   }
 }

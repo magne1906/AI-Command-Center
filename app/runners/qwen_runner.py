@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 from typing import Any, Awaitable, Callable, Optional
 
 import httpx
@@ -172,11 +173,17 @@ def parse_fallback_tool_calls(text: str) -> list[dict[str, Any]]:
     return calls
 
 
-async def _probe_openai_models(base_url: str, api_key: str) -> dict[str, Any]:
+async def _probe_openai_models(
+    base_url: str,
+    api_key: str,
+    *,
+    timeout: float = 8.0,
+    max_attempts: int = 4,
+) -> dict[str, Any]:
     url = base_url.rstrip("/") + "/models"
     headers = openai_auth_headers(api_key)
-    async with httpx.AsyncClient(timeout=8.0) as client:
-        resp = await request_with_retry(client, "GET", url, headers=headers)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout)) as client:
+        resp = await request_with_retry(client, "GET", url, headers=headers, max_attempts=max_attempts)
         resp.raise_for_status()
         payload = resp.json()
         data_list = payload.get("data", [])
@@ -207,44 +214,145 @@ async def _probe_openai_models(base_url: str, api_key: str) -> dict[str, Any]:
         }
 
 
-async def fetch_lm_studio_models(
-    base_url: str,
-    api_key: str = "local",
-    allow_fallbacks: bool = True,
-) -> dict[str, Any]:
-    clean = base_url.strip().rstrip("/")
-    candidates = [clean]
-    if not clean.endswith("/v1"):
-        candidates.append(clean + "/v1")
+# Status checks must finish while the board is still answering. A refused local
+# port is quick, but a dropped packet or an IPv6 localhost lookup is not, and
+# four retries of that wait is what made /api/diagnostics take half a minute.
+STATUS_PROBE_TIMEOUT = 1.0
 
+
+def _prefer_ipv4_loopback(url: str) -> str:
+    """Use 127.0.0.1 instead of localhost so Windows does not try ::1 first."""
+    text = (url or "").strip()
+    parts = urlsplit(text)
+    if (parts.hostname or "").lower() != "localhost":
+        return text
+    auth = ""
+    if parts.username:
+        auth = parts.username
+        if parts.password:
+            auth += f":{parts.password}"
+        auth += "@"
+    port = f":{parts.port}" if parts.port else ""
+    return urlunsplit((parts.scheme, f"{auth}127.0.0.1{port}", parts.path, parts.query, parts.fragment))
+
+
+def _model_candidates(base_url: str, allow_fallbacks: bool) -> list[str]:
+    clean = _prefer_ipv4_loopback(base_url).rstrip("/")
+    candidates = [clean] if clean else []
+    if clean and not clean.endswith("/v1"):
+        candidates.append(clean + "/v1")
     if allow_fallbacks:
         for fallback in ("http://127.0.0.1:8080/v1", "http://127.0.0.1:11434/v1", "http://127.0.0.1:1234/v1"):
             if fallback not in candidates:
                 candidates.append(fallback)
+    return candidates
 
-    last_err = ""
-    last_kind = ""
-    for candidate in candidates:
-        if not candidate:
-            continue
+
+async def fetch_lm_studio_models(
+    base_url: str,
+    api_key: str = "local",
+    allow_fallbacks: bool = True,
+    *,
+    status_probe: bool = False,
+) -> dict[str, Any]:
+    candidates = _model_candidates(base_url, allow_fallbacks)
+    if status_probe:
+        return await _probe_models_together(base_url, api_key, candidates)
+    return await _probe_models_in_order(base_url, api_key, candidates)
+
+
+async def _probe_models_together(base_url: str, api_key: str, candidates: list[str]) -> dict[str, Any]:
+    """Probe every candidate at once and keep the configured URL's error if all fail."""
+
+    async def one(candidate: str) -> tuple[str, Optional[dict[str, Any]], Optional[BaseException]]:
+        try:
+            found = await _probe_openai_models(
+                candidate,
+                api_key,
+                timeout=STATUS_PROBE_TIMEOUT,
+                max_attempts=1,
+            )
+            return candidate, found, None
+        except Exception as exc:
+            return candidate, None, exc
+
+    tasks = [asyncio.create_task(one(candidate)) for candidate in candidates]
+    failures: dict[str, BaseException] = {}
+    success: Optional[dict[str, Any]] = None
+    pending = set(tasks)
+    try:
+        while pending and success is None:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                candidate, found, exc = task.result()
+                if found is not None:
+                    success = found
+                    break
+                if exc is not None:
+                    failures[candidate] = exc
+    finally:
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    if success is not None:
+        return success
+    primary = candidates[0] if candidates else ""
+    exc = failures.get(primary)
+    if exc is None and failures:
+        exc = next(iter(failures.values()))
+    message, kind = _probe_failure(exc, primary)
+    return _offline(base_url, message, kind)
+
+
+async def _probe_models_in_order(base_url: str, api_key: str, candidates: list[str]) -> dict[str, Any]:
+    primary_err = ""
+    primary_kind = ""
+    for index, candidate in enumerate(candidates):
         try:
             return await _probe_openai_models(candidate, api_key)
         except ApiCallError as exc:
-            last_err = str(exc)
-            last_kind = exc.kind
-            if exc.kind in {"unauthorized", "forbidden", "rate_limited"}:
+            if index == 0 or not primary_err:
+                primary_err = str(exc)
+                primary_kind = exc.kind
+            if exc.kind in {"unauthorized", "forbidden", "rate_limited"} and index == 0:
                 break
         except Exception as exc:
-            if not last_err:
-                last_err = str(exc)
+            if index == 0 or not primary_err:
+                primary_err = str(exc)
+    return _offline(base_url, primary_err, primary_kind)
 
+
+def _probe_failure(exc: Optional[BaseException], url: str) -> tuple[str, str]:
+    if isinstance(exc, ApiCallError):
+        return str(exc), exc.kind
+    if isinstance(exc, httpx.TimeoutException):
+        return (
+            tr(
+                "Could not reach {url} in time. The model server is not running or did not answer.",
+                url=url,
+            ),
+            "timeout",
+        )
+    if exc is not None and str(exc):
+        return str(exc), "unreachable"
+    return (
+        tr(
+            "Could not connect to {url}. The connection was refused or the host is down. Check the API URL and that the server is running.",
+            url=url,
+        ),
+        "unreachable",
+    )
+
+
+def _offline(url: str, error: str, kind: str) -> dict[str, Any]:
     return {
         "online": False,
-        "url": base_url,
+        "url": url,
         "models": [],
         "recommended": "",
-        "error": last_err,
-        "error_kind": last_kind,
+        "error": error,
+        "error_kind": kind,
     }
 
 
