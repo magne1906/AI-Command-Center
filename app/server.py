@@ -45,6 +45,7 @@ class ProjectCreate(BaseModel):
     extra_dirs: list[str] = Field(default_factory=list)
     description: str = ""
     color: str = "#6366f1"
+    publish_guides: Optional[bool] = None
 
 
 class ProjectUpdate(BaseModel):
@@ -53,6 +54,7 @@ class ProjectUpdate(BaseModel):
     extra_dirs: Optional[list[str]] = None
     description: Optional[str] = None
     color: Optional[str] = None
+    publish_guides: Optional[bool] = None
 
 
 class SkillCreate(BaseModel):
@@ -713,8 +715,16 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
         p = Path(body.path.strip())
         if not p.exists():
             raise HTTPException(status_code=400, detail=tr("Folder does not exist: {path}", path=body.path))
-        proj = db.create_project(body.name, str(p.resolve()), body.description, body.color, body.extra_dirs)
-        publish_project_guides(proj["path"], db.db_path.parent)
+        proj = db.create_project(
+            body.name,
+            str(p.resolve()),
+            body.description,
+            body.color,
+            body.extra_dirs,
+            body.publish_guides,
+        )
+        if proj.get("publish_guides"):
+            publish_project_guides(proj["path"], db.db_path.parent)
         await manager.broadcast("project_created", {"project": proj})
         return proj
 
@@ -727,7 +737,7 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
                 raise HTTPException(status_code=400, detail=tr("Folder does not exist: {path}", path=fields["path"]))
             fields["path"] = str(p.resolve())
         updated = db.update_project(project_id, fields)
-        if updated and "path" in fields:
+        if updated and updated.get("publish_guides") and ("path" in fields or fields.get("publish_guides")):
             publish_project_guides(updated["path"], db.db_path.parent)
         if not updated:
             raise HTTPException(status_code=404, detail=tr("Project not found"))
@@ -752,7 +762,7 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if plan is None:
             raise HTTPException(status_code=404, detail=tr("Project not found"))
-        if body.apply and plan.get("project"):
+        if body.apply and plan.get("project") and plan["project"].get("publish_guides"):
             publish_project_guides(plan["project"]["path"], db.db_path.parent)
             await manager.broadcast("project_updated", {"project": plan["project"]})
         return plan
