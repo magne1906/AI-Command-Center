@@ -346,6 +346,7 @@ class Database:
         d = dict(row)
         d["extra_dirs"] = _loads_list(d.pop("extra_dirs_json", "[]"))
         d["publish_guides"] = bool(int(d.get("publish_guides") or 0))
+        d["use_worktrees"] = bool(int(d.get("use_worktrees") or 0))
         d["folder_missing"] = not Path(d.get("path") or "").is_dir()
         return d
 
@@ -375,6 +376,7 @@ class Database:
         color: str = "#6366f1",
         extra_dirs: Optional[list[str]] = None,
         publish_guides: Optional[bool] = None,
+        use_worktrees: Optional[bool] = None,
     ) -> dict[str, Any]:
         from .project_guides import guides_default_on
 
@@ -382,13 +384,14 @@ class Database:
         now = utc_now()
         extra_json = json.dumps(extra_dirs or [], ensure_ascii=False)
         guides = guides_default_on(path) if publish_guides is None else bool(publish_guides)
+        trees = 1 if use_worktrees else 0
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO projects (id, name, path, extra_dirs_json, description, color, publish_guides, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO projects (id, name, path, extra_dirs_json, description, color, publish_guides, use_worktrees, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (pid, name.strip(), path.strip(), extra_json, description.strip(), color, 1 if guides else 0, now, now),
+                (pid, name.strip(), path.strip(), extra_json, description.strip(), color, 1 if guides else 0, trees, now, now),
             )
             conn.commit()
         return self.get_project(pid)  # type: ignore[return-value]
@@ -401,6 +404,8 @@ class Database:
                 updates["extra_dirs_json"] = json.dumps(v, ensure_ascii=False)
             elif k == "publish_guides" and v is not None:
                 updates["publish_guides"] = 1 if v else 0
+            elif k == "use_worktrees" and v is not None:
+                updates["use_worktrees"] = 1 if v else 0
             elif k in allowed and v is not None:
                 updates[k] = v
         if not updates:
@@ -996,6 +1001,8 @@ class Database:
             "exit_code",
             "error_summary",
             "snapshot_id",
+            "worktree_path",
+            "worktree_branch",
         }
         updates: dict[str, Any] = {}
         for key, value in fields.items():
@@ -1163,6 +1170,9 @@ class Database:
             "position",
             "active_run_id",
             "blocked_reason",
+            "worktree_path",
+            "worktree_branch",
+            "worktree_base",
         }
         updates: dict[str, Any] = {}
         for k, v in fields.items():
@@ -1279,6 +1289,85 @@ class Database:
             except json.JSONDecodeError:
                 d["payload"] = {}
             return d
+
+    def inbox_items(self) -> list[dict[str, Any]]:
+        """Everything waiting on the user, across projects."""
+        items: list[dict[str, Any]] = []
+        with self._lock, self._connect() as conn:
+            approvals = conn.execute(
+                """
+                SELECT a.id AS approval_id, a.summary, a.created_at, a.task_id,
+                       t.title AS task_title, t.project_id, p.name AS project_name
+                FROM approvals a
+                JOIN tasks t ON t.id = a.task_id
+                JOIN projects p ON p.id = t.project_id
+                WHERE a.status = 'pending'
+                ORDER BY a.created_at ASC
+                """
+            ).fetchall()
+            waiting = conn.execute(
+                """
+                SELECT t.*, p.name AS project_name
+                FROM tasks t
+                JOIN projects p ON p.id = t.project_id
+                WHERE t.status IN ('paused', 'review')
+                ORDER BY t.updated_at DESC
+                """
+            ).fetchall()
+            errors = conn.execute(
+                """
+                SELECT id, task_id, project_id, project_name, error_summary, created_at
+                FROM runs
+                WHERE status = 'error'
+                ORDER BY created_at DESC
+                LIMIT 30
+                """
+            ).fetchall()
+        for row in approvals:
+            items.append(
+                {
+                    "kind": "approval",
+                    "id": row["approval_id"],
+                    "approval_id": row["approval_id"],
+                    "task_id": row["task_id"],
+                    "task_title": row["task_title"],
+                    "project_id": row["project_id"],
+                    "project_name": row["project_name"],
+                    "summary": row["summary"],
+                    "created_at": row["created_at"],
+                }
+            )
+        for row in waiting:
+            branch = row["worktree_branch"] if "worktree_branch" in row.keys() else ""
+            kind = "awaiting_merge" if row["status"] == "review" and branch else (
+                "review" if row["status"] == "review" else "paused"
+            )
+            items.append(
+                {
+                    "kind": kind,
+                    "id": row["id"],
+                    "task_id": row["id"],
+                    "task_title": row["title"],
+                    "project_id": row["project_id"],
+                    "project_name": row["project_name"],
+                    "summary": row["title"],
+                    "created_at": row["updated_at"],
+                }
+            )
+        for row in errors:
+            items.append(
+                {
+                    "kind": "error",
+                    "id": row["id"],
+                    "task_id": row["task_id"],
+                    "task_title": row["error_summary"] or row["task_id"],
+                    "project_id": row["project_id"],
+                    "project_name": row["project_name"],
+                    "summary": row["error_summary"],
+                    "created_at": row["created_at"],
+                }
+            )
+        return items
 
     def list_approvals(self, task_id: str) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:

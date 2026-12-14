@@ -34,6 +34,7 @@ class SlotHolder:
     project_key: str
     engine_slot: str
     write_capable: bool
+    isolated: bool = False
 
 
 def project_key(path: str) -> str:
@@ -72,13 +73,26 @@ def concurrency_limits(settings: dict[str, str]) -> dict[str, int]:
     return limits
 
 
-def admits(holders: list[SlotHolder], project_key_value: str, engine_slot_value: str, write_capable: bool, limits: dict[str, int]) -> bool:
-    """True when this run may start without waiting."""
-    same_project = [item for item in holders if item.project_key == project_key_value]
-    if any(item.write_capable for item in same_project):
-        return False
-    if write_capable and same_project:
-        return False
+def admits(
+    holders: list[SlotHolder],
+    project_key_value: str,
+    engine_slot_value: str,
+    write_capable: bool,
+    limits: dict[str, int],
+    *,
+    isolated: bool = False,
+) -> bool:
+    """True when this run may start without waiting.
+
+    A worktree run is isolated: it does not take the project lock, and it does
+    not block other isolated runs. The engine cap still counts every run.
+    """
+    same_project = [item for item in holders if item.project_key == project_key_value and not item.isolated]
+    if not isolated:
+        if any(item.write_capable for item in same_project):
+            return False
+        if write_capable and same_project:
+            return False
     limit = limits.get(engine_slot_value, 1)
     used = sum(1 for item in holders if item.engine_slot == engine_slot_value)
     return used < limit

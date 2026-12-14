@@ -211,6 +211,7 @@ async function initApp() {
   }
   refreshDiagnostics();
   connectWebSocket();
+  refreshInbox();
   refreshUpdateStatus();
   if (!state.bootstrapSettings.setup_complete) {
     await openSetupWizard(true);
@@ -282,6 +283,10 @@ function handleWsEvent(type, data) {
     if (idx >= 0) state.tasks[idx] = t;
     else if (t.project_id === state.activeProjectId) state.tasks.push(t);
     renderBoard();
+    if (t.status === "paused" || t.status === "review") {
+      notifyWaiting(tr("Waiting for me"), t.title || "");
+    }
+    refreshInbox();
     if (state.activeTaskId === t.id && state.activeTaskDetail) {
       state.activeTaskDetail.task = t;
       syncDrawerHeader();
@@ -316,17 +321,22 @@ function handleWsEvent(type, data) {
     ls.tools.push(`⚙ ${data.tool}(${JSON.stringify(data.arguments || {}).slice(0, 110)})`);
     if (state.activeTaskId === data.task_id) renderChatFeed();
   } else if (type === "approval_requested") {
+    notifyWaiting(tr("Waiting for me"), data.approval?.summary || tr("Approval"));
+    refreshInbox();
     if (state.activeTaskId === data.task_id && state.activeTaskDetail) {
       state.activeTaskDetail.approvals.unshift(data.approval);
       renderApprovalBanner();
     }
   } else if (type === "approval_resolved") {
+    refreshInbox();
     if (state.activeTaskId === data.task_id && state.activeTaskDetail) {
       const idx = state.activeTaskDetail.approvals.findIndex((a) => a.id === data.approval.id);
       if (idx >= 0) state.activeTaskDetail.approvals[idx] = data.approval;
       renderApprovalBanner();
     }
   } else if (type === "run_finished") {
+    if (data && data.ok === false) notifyWaiting(tr("Waiting for me"), data.error || tr("Error"));
+    refreshInbox();
     delete state.liveStreams[data.task_id];
     if (state.activeTaskId === data.task_id && state.activeTaskDetail) {
       state.activeTaskDetail.is_running = false;
@@ -552,7 +562,27 @@ function renderProjects() {
     label.appendChild(document.createTextNode(" " + tr("Write skill files into this project")));
     pathEl.appendChild(document.createElement("br"));
     pathEl.appendChild(label);
+    const trees = document.createElement("label");
+    trees.className = "guide-toggle";
+    const treeBox = document.createElement("input");
+    treeBox.type = "checkbox";
+    treeBox.checked = Boolean(active.use_worktrees);
+    treeBox.onchange = () => toggleProjectWorktrees(active.id, treeBox.checked);
+    trees.appendChild(treeBox);
+    trees.appendChild(document.createTextNode(" " + tr("Give each run its own git worktree")));
+    pathEl.appendChild(document.createElement("br"));
+    pathEl.appendChild(trees);
   }
+}
+
+async function toggleProjectWorktrees(projectId, enabled) {
+  const updated = await api(`/api/projects/${projectId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ use_worktrees: enabled }),
+  });
+  const idx = state.projects.findIndex((item) => item.id === projectId);
+  if (idx >= 0) state.projects[idx] = updated;
+  renderProjects();
 }
 
 async function toggleProjectGuides(projectId, enabled) {
@@ -725,6 +755,7 @@ function renderBoard() {
           <span class="priority-tag prio-${t.priority}">${prioLabel}</span>
           ${isPaused ? `<span class="priority-tag">${escapeHtml(tr("Paused"))}</span>` : ""}
           ${isQueued ? `<span class="priority-tag">${escapeHtml(queueLabel)}</span>` : ""}
+          ${t.worktree_branch ? `<span class="priority-tag">${escapeHtml(tr("Worktree"))}</span>` : ""}
           ${missingBadge}
         </div>
         <div class="card-title">${escapeHtml(t.title)}</div>
@@ -1034,6 +1065,7 @@ function syncDrawerHeader() {
     }
   }
   const pauseMode = state.activeTaskDetail.pause_mode || "";
+  renderWorktreePanel(t);
   document.getElementById("runStateLabel").textContent = queued
     ? queueLabel
     : paused
@@ -1043,6 +1075,46 @@ function syncDrawerHeader() {
     : working
     ? tr("● The agent is working...")
     : tr("Ready to run (Ctrl+Enter)");
+}
+
+async function renderWorktreePanel(task) {
+  const panel = document.getElementById("worktreePanel");
+  if (!panel) return;
+  if (!task.worktree_branch) {
+    panel.style.display = "none";
+    panel.innerHTML = "";
+    return;
+  }
+  panel.style.display = "block";
+  let diff = "";
+  try {
+    const info = await api(`/api/tasks/${task.id}/worktree`);
+    if (state.activeTaskDetail?.task?.id !== task.id) return;
+    diff = info.diff || "";
+  } catch (err) {
+    diff = err.message;
+  }
+  panel.innerHTML = `
+    <div style="font-size: 13px; margin-bottom: 6px;"><b>${escapeHtml(tr("Worktree"))}</b> ${escapeHtml(task.worktree_branch)} → ${escapeHtml(task.worktree_base || "")}</div>
+    <pre style="white-space: pre-wrap; max-height: 180px; overflow: auto; font-size: 12px;">${escapeHtml(diff || tr("No changes against the working branch."))}</pre>
+    <div class="row-inline" style="margin-top: 8px;">
+      <button class="btn btn-sm btn-primary" type="button" id="btnMergeWorktree">${escapeHtml(tr("Merge into the working branch"))}</button>
+      <button class="btn btn-sm btn-danger" type="button" id="btnRejectWorktree">${escapeHtml(tr("Discard the worktree"))}</button>
+    </div>
+  `;
+  document.getElementById("btnMergeWorktree").onclick = () => settleWorktree(task.id, "merge");
+  document.getElementById("btnRejectWorktree").onclick = () => settleWorktree(task.id, "reject");
+}
+
+async function settleWorktree(taskId, action) {
+  try {
+    const updated = await api(`/api/tasks/${taskId}/worktree/${action}`, { method: "POST" });
+    if (state.activeTaskDetail) state.activeTaskDetail.task = updated.task;
+    syncDrawerHeader();
+    await loadTasks();
+  } catch (err) {
+    alert(err.message);
+  }
 }
 
 async function addDrawerWorkDir() {
@@ -1409,6 +1481,8 @@ function openProjectModal() {
   document.getElementById("projDesc").value = "";
   const guides = document.getElementById("projGuides");
   if (guides) guides.checked = false;
+  const trees = document.getElementById("projWorktrees");
+  if (trees) trees.checked = false;
   document.getElementById("projectModal").classList.add("open");
 }
 
@@ -1434,9 +1508,10 @@ async function submitNewProject() {
   }
   try {
     const publishGuides = Boolean(document.getElementById("projGuides")?.checked);
+    const useWorktrees = Boolean(document.getElementById("projWorktrees")?.checked);
     const proj = await api("/api/projects", {
       method: "POST",
-      body: JSON.stringify({ name, path, description, publish_guides: publishGuides }),
+      body: JSON.stringify({ name, path, description, publish_guides: publishGuides, use_worktrees: useWorktrees }),
     });
     state.projects.push(proj);
     closeModal("projectModal");
@@ -2227,6 +2302,8 @@ async function openSettingsModal() {
   if (langSelect) langSelect.value = document.documentElement.dataset.langChoice || "auto";
   const trustLan = document.getElementById("setTrustLan");
   if (trustLan) trustLan.checked = s.trust_lan === true || s.trust_lan === "1" || s.trust_lan === 1;
+  const notifyBox = document.getElementById("setNotifyInbox");
+  if (notifyBox) notifyBox.checked = localStorage.getItem("aicc_notify") === "1";
 
   document.getElementById("settingsModal").classList.add("open");
   refreshDiagnostics();
@@ -2529,6 +2606,116 @@ async function refreshRunHistory() {
     })
     .join("");
   table.innerHTML = `<table style="width:100%; border-collapse: collapse; font-size: 12.5px;"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+const INBOX_KIND = {
+  approval: "Approval",
+  review: "In review",
+  awaiting_merge: "Waiting to merge",
+  paused: "Paused",
+  error: "Error",
+};
+
+function notifyWaiting(title, body) {
+  if (localStorage.getItem("aicc_notify") !== "1") return;
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  try {
+    new Notification(title, { body: body || "" });
+  } catch (_) {}
+}
+
+async function toggleInboxNotifications(enabled) {
+  if (!enabled) {
+    localStorage.setItem("aicc_notify", "0");
+    return;
+  }
+  if (typeof Notification === "undefined") {
+    alert(tr("This browser cannot show notifications."));
+    const box = document.getElementById("setNotifyInbox");
+    if (box) box.checked = false;
+    return;
+  }
+  const permission = await Notification.requestPermission();
+  const ok = permission === "granted";
+  localStorage.setItem("aicc_notify", ok ? "1" : "0");
+  const box = document.getElementById("setNotifyInbox");
+  if (box) box.checked = ok;
+}
+
+async function refreshInbox() {
+  try {
+    const data = await api("/api/inbox");
+    state.inbox = data;
+    const badge = document.getElementById("inboxBadge");
+    if (badge) {
+      badge.textContent = String(data.count || 0);
+      badge.style.display = data.count ? "inline-flex" : "none";
+    }
+    if (document.getElementById("inboxModal")?.classList.contains("open")) renderInboxList();
+  } catch (_) {}
+}
+
+function renderInboxList() {
+  const host = document.getElementById("inboxList");
+  if (!host) return;
+  const items = state.inbox?.items || [];
+  if (!items.length) {
+    host.innerHTML = `<div style="color: var(--text-muted);">${escapeHtml(tr("Nothing is waiting."))}</div>`;
+    return;
+  }
+  host.innerHTML = items
+    .map((item, index) => {
+      const actions = item.kind === "approval"
+        ? `<button class="btn btn-sm btn-primary" type="button" data-inbox-approve="${index}">${escapeHtml(tr("Approve"))}</button>
+           <button class="btn btn-sm" type="button" data-inbox-reject="${index}">${escapeHtml(tr("Reject"))}</button>`
+        : "";
+      return `<div class="row-inline" style="justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border);">
+        <button class="btn btn-ghost" type="button" data-inbox-open="${index}" style="text-align:left; flex:1;">
+          <b>${escapeHtml(tr(INBOX_KIND[item.kind] || item.kind))}</b>
+          ${escapeHtml(item.project_name || "")} · ${escapeHtml(item.task_title || item.summary || "")}
+        </button>
+        <span class="row-inline">${actions}</span>
+      </div>`;
+    })
+    .join("");
+  host.querySelectorAll("[data-inbox-open]").forEach((button) => {
+    button.onclick = () => openInboxItem(items[Number(button.dataset.inboxOpen)]);
+  });
+  host.querySelectorAll("[data-inbox-approve]").forEach((button) => {
+    button.onclick = (event) => {
+      event.stopPropagation();
+      decideInboxApproval(items[Number(button.dataset.inboxApprove)], true);
+    };
+  });
+  host.querySelectorAll("[data-inbox-reject]").forEach((button) => {
+    button.onclick = (event) => {
+      event.stopPropagation();
+      decideInboxApproval(items[Number(button.dataset.inboxApprove) || Number(button.dataset.inboxReject)], false);
+    };
+  });
+}
+
+async function openInbox() {
+  document.getElementById("inboxModal").classList.add("open");
+  await refreshInbox();
+}
+
+async function openInboxItem(item) {
+  if (!item) return;
+  closeModal("inboxModal");
+  if (item.project_id && item.project_id !== state.activeProjectId) {
+    await selectProject(item.project_id);
+  }
+  if (item.task_id) await openTaskDrawer(item.task_id);
+}
+
+async function decideInboxApproval(item, approved) {
+  if (!item?.approval_id) return;
+  await api(`/api/approvals/${item.approval_id}/resolve`, {
+    method: "POST",
+    body: JSON.stringify({ approved, note: "" }),
+  });
+  await refreshInbox();
 }
 
 function closeModal(id) {

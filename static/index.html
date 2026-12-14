@@ -92,6 +92,10 @@
 
       <div class="filter-bar">
         <div class="filter-pills" id="engineFilters"></div>
+        <button class="btn btn-sm" type="button" onclick="openInbox()" id="btnInbox">
+          <span data-i18n="Waiting for me">Waiting for me</span>
+          <span id="inboxBadge" class="badge-count" style="display:none;">0</span>
+        </button>
         <div style="font-size: 12px; color: var(--text-muted);" id="wsIndicator" data-i18n="Online">● Online</div>
       </div>
 
@@ -138,6 +142,7 @@
         <div id="drawerScopeSummary" style="padding: 7px 18px; font-size: 12px; color: var(--text-muted); background: rgba(0,0,0,0.2); border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 10px; align-items: center;"></div>
         <div class="chat-feed" id="chatFeed"></div>
         <div id="approvalContainer"></div>
+        <div id="worktreePanel" style="display:none; margin: 0 18px 8px; padding: 10px; border: 1px solid var(--border); border-radius: 8px;"></div>
         <div class="composer">
           <textarea id="composerInput" rows="3" placeholder="Write an instruction for the assigned agent (Ctrl+Enter to run)..." data-i18n-placeholder="Write an instruction for the assigned agent (Ctrl+Enter to run)..."></textarea>
           <div class="row-inline" style="justify-content: space-between;">
@@ -310,6 +315,10 @@
         <div class="form-group">
           <label data-i18n="Description (optional)">Description (optional)</label>
           <input type="text" id="projDesc" placeholder="A short note about the project" data-i18n-placeholder="A short note about the project" />
+        </div>
+        <div class="form-group">
+          <label><input type="checkbox" id="projWorktrees" /> <span data-i18n="Give each run its own git worktree">Give each run its own git worktree</span></label>
+          <div class="field-hint" data-i18n="Off until you turn it on. Write runs then work on their own branch and can run side by side. Folders that are not git repositories stay on the shared folder.">Off until you turn it on. Write runs then work on their own branch and can run side by side. Folders that are not git repositories stay on the shared folder.</div>
         </div>
         <div class="form-group">
           <label><input type="checkbox" id="projGuides" /> <span data-i18n="Write skill files into this project">Write skill files into this project</span></label>
@@ -648,6 +657,13 @@
           <div id="backupList" style="margin-top: 8px; font-size: 13px;"></div>
         </div>
         <div class="form-group">
+          <label class="row-inline" style="cursor: pointer;">
+            <input type="checkbox" id="setNotifyInbox" onchange="toggleInboxNotifications(this.checked)" />
+            <span data-i18n="Browser notification when something is waiting">Browser notification when something is waiting</span>
+          </label>
+          <div class="field-hint" data-i18n="Each browser asks permission once, including a phone on Wi-Fi or Tailscale. The board only notifies while this page is open.">Each browser asks permission once, including a phone on Wi-Fi or Tailscale. The board only notifies while this page is open.</div>
+        </div>
+        <div class="form-group">
           <label data-i18n="Local Qwen server URL (PolyStrata :8080 / LM Studio :1234)">Local Qwen server URL (PolyStrata :8080 / LM Studio :1234)</label>
           <input type="text" id="setLmUrl" placeholder="http://127.0.0.1:8080/v1" />
         </div>
@@ -766,6 +782,16 @@
         <div id="runsByEngine" style="font-size: 13px; margin-bottom: 12px;"></div>
         <div id="runsTable" style="overflow: auto; max-height: 360px;"></div>
       </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="inboxModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <span data-i18n="Waiting for me">Waiting for me</span>
+        <button class="btn btn-sm btn-ghost" onclick="closeModal('inboxModal')">✕</button>
+      </div>
+      <div class="modal-body" id="inboxList"></div>
     </div>
   </div>
 
