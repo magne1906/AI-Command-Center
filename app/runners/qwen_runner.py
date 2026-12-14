@@ -881,6 +881,16 @@ async def run_qwen_agent(
                         except json.JSONDecodeError:
                             continue
 
+                        usage = chunk.get("usage") if isinstance(chunk.get("usage"), dict) else None
+                        if usage and (usage.get("prompt_tokens") is not None or usage.get("completion_tokens") is not None or usage.get("cost") is not None):
+                            await on_event(
+                                "usage",
+                                {
+                                    "tokens_in": usage.get("prompt_tokens"),
+                                    "tokens_out": usage.get("completion_tokens"),
+                                    "cost": usage.get("cost"),
+                                },
+                            )
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue

@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess
 import threading
+import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Optional
 
@@ -411,6 +412,8 @@ async def _snapshot_dirs(dirs: list[str], on_event: EventCallback):
     await on_event("status", {"detail": tr("Snapshotting the working folders...")})
     snapshot = await asyncio.to_thread(take_snapshot, dirs)
     if snapshot.available:
+        snapshot_id = uuid.uuid4().hex[:12]
+        await on_event("snapshot", {"snapshot_id": snapshot_id, "available": True})
         detail = tr("Snapshot ready.") if snapshot.mode == "git" else tr("Snapshot ready ({count} files).", count=snapshot.file_count)
         if snapshot.git_root is not None and any((snapshot.git_root / name).is_dir() for name in ("storage", ".worktrees")):
             detail += " " + tr("Cache folders such as storage and .worktrees are not included in the snapshot.")
@@ -535,6 +538,7 @@ async def run_cli_engine(
             register_pid=register_pid,
             pause_gate=pause_gate,
         )
+        await on_event("process_exit", {"exit_code": rc})
     except Exception:
         if snapshot is not None and snapshot.available:
             await asyncio.to_thread(snapshot.restore)

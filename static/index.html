@@ -83,6 +83,7 @@
           <button class="btn btn-sm desktop-only-btn" onclick="openExternal('agy_terminal')" title="Open the Antigravity CLI terminal" data-i18n-title="Open the Antigravity CLI terminal" data-i18n="agy terminal">agy terminal</button>
           <button class="btn btn-sm desktop-only-btn" onclick="openExternal('powershell')" title="Open PowerShell in the project folder" data-i18n-title="Open PowerShell in the project folder">PowerShell</button>
           <button class="btn btn-sm desktop-only-btn" onclick="openExternal('explorer')" title="Open the folder in Explorer" data-i18n-title="Open the folder in Explorer" data-i18n="Folder">Folder</button>
+          <button class="btn btn-sm" onclick="openRunHistory()" data-i18n="Run history">Run history</button>
           <button class="btn btn-primary" onclick="openNewTaskModal()" data-i18n="+ New task">+ New task</button>
         </div>
       </header>
@@ -736,6 +737,27 @@
   </div>
 
   <script src="/static/i18n.js?v=1"></script>
-  <script src="/static/app.js?v=23"></script>
+  <div class="modal-backdrop" id="runsModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <span data-i18n="Run history">Run history</span>
+        <button class="btn btn-sm btn-ghost" onclick="closeModal('runsModal')">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="row-inline" style="gap: 8px; margin-bottom: 10px;">
+          <select id="runsPeriod" onchange="refreshRunHistory()">
+            <option value="7" data-i18n="Last 7 days">Last 7 days</option>
+            <option value="30" data-i18n="Last 30 days">Last 30 days</option>
+            <option value="" data-i18n="All time">All time</option>
+          </select>
+        </div>
+        <div id="runsSummary" style="display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; margin-bottom: 12px;"></div>
+        <div id="runsByEngine" style="font-size: 13px; margin-bottom: 12px;"></div>
+        <div id="runsTable" style="overflow: auto; max-height: 360px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=24"></script>
 </body>
 </html>

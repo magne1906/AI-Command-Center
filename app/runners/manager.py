@@ -27,7 +27,7 @@ from ..config import (
     detect_cursor_ide_binary,
     read_install_choice,
 )
-from ..database import Database
+from ..database import Database, utc_now
 from ..git_tools import kill_process_tree_windows
 from ..i18n import localize_agent, reply_directive, tr
 from ..library import build_prompt_index
@@ -285,6 +285,29 @@ class RunManager:
             msgs.append({"role": "user", "content": f"{context_header}\n\n{user_prompt}"})
         return msgs
 
+    def _remember_run(
+        self,
+        run_id: str,
+        task: dict[str, Any],
+        project: dict[str, Any],
+        agent: dict[str, Any],
+        status: str,
+        *,
+        started: bool = False,
+    ) -> None:
+        fields: dict[str, Any] = {
+            "task_id": task["id"],
+            "project_id": project["id"],
+            "project_name": project.get("name") or "",
+            "role": agent.get("role") or "",
+            "engine": agent.get("engine") or "",
+            "model": agent.get("model") or "",
+            "status": status,
+        }
+        if started:
+            fields["started_at"] = utc_now()
+        self.db.ensure_run(run_id, fields)
+
     def _holders(self) -> list[SlotHolder]:
         return [
             SlotHolder(run.project_key, run.engine_slot, run.write_capable)
@@ -423,6 +446,7 @@ class RunManager:
                     run_id=run_id,
                 )
                 await self.broadcast("message_added", {"task_id": task_id, "message": user_msg})
+            self._remember_run(run_id, task, project, agent, "queued")
             await self.broadcast("task_updated", {"task": queued_task})
             return {
                 "run_id": run_id,
@@ -453,10 +477,17 @@ class RunManager:
             task_id,
             {"status": "in_progress", "active_run_id": run_id, "blocked_reason": ""},
         )
+        self._remember_run(run_id, task, project, agent, "running", started=True)
         await self.broadcast("task_updated", {"task": updated_task})
 
         async def _runner_coro() -> None:
             async def on_event(ev_type: str, data: dict[str, Any]) -> None:
+                if ev_type == "usage":
+                    self.db.add_run_usage(run_id, data.get("tokens_in"), data.get("tokens_out"), data.get("cost"))
+                elif ev_type == "process_exit":
+                    self.db.update_run(run_id, {"exit_code": data.get("exit_code")})
+                elif ev_type == "snapshot" and data.get("snapshot_id"):
+                    self.db.update_run(run_id, {"snapshot_id": str(data.get("snapshot_id"))})
                 await self.broadcast(
                     f"run_{ev_type}",
                     {"task_id": task_id, "run_id": run_id, "engine": agent["engine"], **data},
@@ -586,6 +617,7 @@ class RunManager:
                     update_fields["handoff_brief"] = reply_text[:6000]
 
                 done_task = self.db.update_task(task_id, update_fields)
+                self.db.finish_run(run_id, "done")
                 await self.broadcast("task_updated", {"task": done_task})
                 await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": True})
 
@@ -603,6 +635,7 @@ class RunManager:
                     task_id,
                     {"status": "todo", "active_run_id": "", "blocked_reason": tr("Stopped by the user")},
                 )
+                self.db.finish_run(run_id, "stopped", tr("Stopped by the user."))
                 await self.broadcast("task_updated", {"task": stopped_task})
                 await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": False})
 
@@ -621,6 +654,7 @@ class RunManager:
                     task_id,
                     {"status": "todo", "active_run_id": "", "blocked_reason": str(exc)[:300]},
                 )
+                self.db.finish_run(run_id, "error", str(exc))
                 await self.broadcast("task_updated", {"task": failed_task})
                 await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": False, "error": str(exc)})
             finally:
@@ -649,6 +683,7 @@ class RunManager:
             active.suspended_pids = list(active.pids) if suspended else []
             active.gate.pause()
         note = _pause_note(active.pause_mode)
+        self.db.update_run(active.run_id, {"status": "paused"})
         task = self.db.update_task(task_id, {"status": "paused", "blocked_reason": ""})
         await self.broadcast("task_updated", {"task": task})
         await self.broadcast("run_status", {"task_id": task_id, "run_id": active.run_id, "detail": note})
@@ -665,6 +700,7 @@ class RunManager:
             active.paused = False
             active.pause_mode = ""
             active.gate.resume()
+        self.db.update_run(active.run_id, {"status": "running"})
         task = self.db.update_task(task_id, {"status": "in_progress", "blocked_reason": ""})
         await self.broadcast("task_updated", {"task": task})
         await self.broadcast(
@@ -688,6 +724,8 @@ class RunManager:
                     run_id=queued_run_id,
                 )
                 await self.broadcast("message_added", {"task_id": task_id, "message": note})
+                if queued_run_id:
+                    self.db.finish_run(queued_run_id, "stopped", "Removed from the queue.")
                 await self.broadcast("task_updated", {"task": cancelled})
                 await self.pump_queue()
                 return True
