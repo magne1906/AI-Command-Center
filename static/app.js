@@ -2309,6 +2309,7 @@ async function openSettingsModal() {
   refreshDiagnostics();
   await refreshRemoteAccessInfo();
   await refreshUpdateStatus();
+  refreshBackups();
 }
 
 async function refreshRemoteAccessInfo() {
@@ -2424,6 +2425,65 @@ async function saveTrustLan(checked) {
   });
   if (state.bootstrapSettings) state.bootstrapSettings.trust_lan = checked ? "1" : "0";
   await refreshRemoteAccessInfo();
+}
+
+async function refreshBackups() {
+  const host = document.getElementById("backupList");
+  if (!host) return;
+  try {
+    const data = await api("/api/backups");
+    const keep = document.getElementById("setBackupKeep");
+    if (keep && document.activeElement !== keep) keep.value = String(data.keep || 7);
+    const rows = data.backups || [];
+    host.innerHTML = rows.length
+      ? rows
+          .map(
+            (item) =>
+              `<div class="row-inline" style="justify-content: space-between;"><span>${escapeHtml(item.name)}</span><button class="btn btn-sm" type="button" data-backup="${escapeHtml(item.name)}">${escapeHtml(tr("Restore"))}</button></div>`
+          )
+          .join("")
+      : `<span style="color: var(--text-muted);">${escapeHtml(tr("No backups yet."))}</span>`;
+    host.querySelectorAll("[data-backup]").forEach((button) => {
+      button.onclick = () => restoreBackup(button.getAttribute("data-backup"));
+    });
+  } catch (err) {
+    host.textContent = err.message;
+  }
+}
+
+async function createBackup() {
+  const keep = document.getElementById("setBackupKeep");
+  if (keep) {
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ backup_keep: keep.value }) });
+  }
+  await api("/api/backups", { method: "POST" });
+  await refreshBackups();
+}
+
+async function restoreBackup(name) {
+  if (!name) return;
+  if (!confirm(tr("Restore this backup? A new backup is written first. Running agents must be stopped."))) return;
+  try {
+    await api("/api/backups/restore", { method: "POST", body: JSON.stringify({ name, confirm: true }) });
+    location.reload();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+async function downloadDiagnostics() {
+  const response = await fetch("/api/diagnostics/download");
+  if (!response.ok) {
+    alert(tr("Could not download diagnostics."));
+    return;
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "aicc-diagnostics.zip";
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 async function saveSettings() {

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import secrets
 import subprocess
@@ -29,7 +30,16 @@ from .updater import (
     rollback_update,
     update_supervisor,
 )
-from .database import Database, parse_skill_markdown
+from .backup import (
+    build_diagnostics_zip,
+    create_backup,
+    list_backups,
+    maybe_daily_backup,
+    prune_backups,
+    restore_backup,
+)
+from .database import Database, parse_skill_markdown, utc_now
+from .logging_setup import setup_logging
 from .git_tools import get_git_overview, launch_external_action
 from .worktrees import merge_into_working_branch, remove_task_worktree, worktree_diff_text
 from .i18n import current_lang, overlay_for_client, resolve_lang, tr
@@ -267,6 +277,8 @@ async def _exit_after_response() -> None:
 def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> FastAPI:
     settings = AppSettings()
     db = Database(db_path) if db_path else Database()
+    setup_logging(db.db_path.parent)
+    logging.getLogger("aicc").info("board started")
     manager = RunManager(db, settings)
     manager.refresh_settings_from_db()
 
@@ -627,6 +639,7 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             "concurrency_codex",
             "concurrency_antigravity",
             "concurrency_custom_cli",
+            "backup_keep",
         }
         clean = {}
         for key, value in payload.items():
@@ -636,6 +649,9 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             if key.startswith("concurrency_"):
                 number = int(text) if text.strip().isdigit() else 1
                 text = str(max(1, min(8, number)))
+            elif key == "backup_keep":
+                number = int(text) if text.strip().isdigit() else 7
+                text = str(max(1, min(30, number)))
             clean[key] = text
         db.set_settings(clean)
         manager.refresh_settings_from_db()
@@ -1220,9 +1236,59 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
         db.set_settings({"update_notice": ""})
         return public_status(db, _update_root())
 
+    def _data_dir() -> Path:
+        return db.db_path.parent
+
+    @app.get("/api/backups")
+    async def backups_list() -> dict[str, Any]:
+        return {"backups": list_backups(_data_dir()), "keep": int(db.get_settings_dict().get("backup_keep") or 7)}
+
+    @app.post("/api/backups")
+    async def backups_create() -> dict[str, Any]:
+        path = await asyncio.to_thread(create_backup, db.db_path, _data_dir())
+        keep = int(db.get_settings_dict().get("backup_keep") or 7)
+        await asyncio.to_thread(prune_backups, _data_dir(), keep)
+        db.set_settings({"backup_last": utc_now()})
+        return {"ok": True, "name": path.name, "backups": list_backups(_data_dir())}
+
+    @app.post("/api/backups/restore")
+    async def backups_restore(body: dict[str, Any]) -> dict[str, Any]:
+        if body.get("confirm") is not True:
+            raise HTTPException(status_code=400, detail=tr("Confirm the restore first."))
+        if manager.has_active_runs():
+            raise HTTPException(status_code=409, detail=tr("Stop running agents before restore."))
+        name = str(body.get("name") or "")
+        try:
+            pre = await asyncio.to_thread(restore_backup, db.db_path, _data_dir(), name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "pre_restore": pre.name}
+
+    @app.get("/api/diagnostics/download")
+    async def download_diagnostics() -> Response:
+        settings_dump = db.get_settings_dict()
+        runs = db.list_runs(limit=50)
+        payload = build_diagnostics_zip(db.db_path, _data_dir(), settings_dump, runs)
+        return Response(
+            content=payload,
+            media_type="application/zip",
+            headers={"Content-Disposition": "attachment; filename=aicc-diagnostics.zip"},
+        )
+
     @app.on_event("startup")
     async def _resume_queued_runs() -> None:
         await manager.pump_queue()
+        try:
+            created = await asyncio.to_thread(
+                maybe_daily_backup,
+                db.db_path,
+                _data_dir(),
+                db.get_settings_dict(),
+            )
+            if created is not None:
+                db.set_settings({"backup_last": utc_now()})
+        except Exception:
+            logging.getLogger("aicc").exception("daily backup failed")
 
     if auto_updates:
 
