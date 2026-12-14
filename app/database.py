@@ -18,6 +18,17 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _duration_ms(started_at: str, ended_at: str) -> Optional[int]:
+    if not started_at or not ended_at:
+        return None
+    try:
+        start = datetime.fromisoformat(started_at)
+        end = datetime.fromisoformat(ended_at)
+    except ValueError:
+        return None
+    return max(0, int((end - start).total_seconds() * 1000))
+
+
 def parse_skill_markdown(raw_md: str, fallback_name: str = "New skill") -> dict[str, str]:
     """Parses optional YAML frontmatter (name, description, category) and Markdown body from SKILL.md."""
     text = raw_md.strip()
@@ -218,19 +229,9 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_run_queue_seq ON run_queue(seq);
                 """
             )
+            from .schema_migrations import apply_migrations
 
-            # Backward-compatible migrations for existing databases
-            self._ensure_column(conn, "projects", "extra_dirs_json", "TEXT NOT NULL DEFAULT '[]'")
-            self._ensure_column(conn, "projects", "publish_guides", "INTEGER NOT NULL DEFAULT 0")
-            self._ensure_column(conn, "agents", "skill_ids_json", "TEXT NOT NULL DEFAULT '[]'")
-            self._ensure_column(conn, "agents", "work_dirs_json", "TEXT NOT NULL DEFAULT '[]'")
-            self._ensure_column(conn, "agents", "api_base_url", "TEXT NOT NULL DEFAULT ''")
-            self._ensure_column(conn, "agents", "api_key", "TEXT NOT NULL DEFAULT ''")
-            self._ensure_column(conn, "agents", "cli_command", "TEXT NOT NULL DEFAULT ''")
-            self._ensure_column(conn, "agents", "source_path", "TEXT NOT NULL DEFAULT ''")
-            self._ensure_column(conn, "skills", "source_path", "TEXT NOT NULL DEFAULT ''")
-            self._ensure_column(conn, "tasks", "work_dirs_json", "TEXT NOT NULL DEFAULT '[]'")
-            self._ensure_column(conn, "tasks", "skill_ids_json", "TEXT NOT NULL DEFAULT '[]'")
+            apply_migrations(conn, self._ensure_column)
 
             now = utc_now()
             for sk in DEFAULT_SKILLS:
@@ -894,6 +895,213 @@ class Database:
         if not removed:
             return None
         return self.get_task(task_id)
+
+    # --- Runs ---
+    def ensure_run(self, run_id: str, fields: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if existing is None:
+                conn.execute(
+                    """
+                    INSERT INTO runs (
+                        id, task_id, project_id, project_name, role, engine, model,
+                        started_at, ended_at, duration_ms, status, exit_code, error_summary,
+                        tokens_in, tokens_out, cost, snapshot_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', NULL, ?, NULL, '', NULL, NULL, NULL, '', ?)
+                    """,
+                    (
+                        run_id,
+                        fields.get("task_id") or "",
+                        fields.get("project_id") or "",
+                        fields.get("project_name") or "",
+                        fields.get("role") or "",
+                        fields.get("engine") or "",
+                        fields.get("model") or "",
+                        fields.get("started_at") or "",
+                        fields.get("status") or "queued",
+                        now,
+                    ),
+                )
+            else:
+                self._update_run_row(conn, run_id, fields, existing)
+            conn.commit()
+            row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            return dict(row) if row else {}
+
+    def update_run(self, run_id: str, fields: dict[str, Any]) -> None:
+        with self._lock, self._connect() as conn:
+            existing = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if existing is None:
+                return
+            self._update_run_row(conn, run_id, fields, existing)
+            conn.commit()
+
+    def add_run_usage(self, run_id: str, tokens_in: Any, tokens_out: Any, cost: Any = None) -> None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT tokens_in, tokens_out, cost FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                return
+            def _add(current: Any, extra: Any) -> Optional[int]:
+                if extra is None:
+                    return current
+                try:
+                    amount = int(extra)
+                except (TypeError, ValueError):
+                    return current
+                return int(current or 0) + amount
+
+            next_cost = row["cost"]
+            if cost is not None:
+                try:
+                    next_cost = float(row["cost"] or 0) + float(cost)
+                except (TypeError, ValueError):
+                    next_cost = row["cost"]
+            conn.execute(
+                "UPDATE runs SET tokens_in = ?, tokens_out = ?, cost = ? WHERE id = ?",
+                (_add(row["tokens_in"], tokens_in), _add(row["tokens_out"], tokens_out), next_cost, run_id),
+            )
+            conn.commit()
+
+    def finish_run(self, run_id: str, status: str, error_summary: str = "") -> None:
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT started_at, ended_at FROM runs WHERE id = ?", (run_id,)).fetchone()
+            if row is None:
+                return
+            if row["ended_at"]:
+                return
+            duration = _duration_ms(row["started_at"], now)
+            conn.execute(
+                """
+                UPDATE runs
+                SET status = ?, ended_at = ?, duration_ms = ?, error_summary = ?
+                WHERE id = ?
+                """,
+                (status, now, duration, error_summary[:300], run_id),
+            )
+            conn.commit()
+
+    @staticmethod
+    def _update_run_row(conn: sqlite3.Connection, run_id: str, fields: dict[str, Any], existing: sqlite3.Row) -> None:
+        allowed = {
+            "task_id",
+            "project_id",
+            "project_name",
+            "role",
+            "engine",
+            "model",
+            "started_at",
+            "status",
+            "exit_code",
+            "error_summary",
+            "snapshot_id",
+        }
+        updates: dict[str, Any] = {}
+        for key, value in fields.items():
+            if key not in allowed or value is None:
+                continue
+            if key == "started_at" and existing["started_at"]:
+                continue
+            updates[key] = value
+        if not updates:
+            return
+        cols = ", ".join(f"{key} = ?" for key in updates)
+        conn.execute(f"UPDATE runs SET {cols} WHERE id = ?", [*updates.values(), run_id])
+
+    def list_runs(
+        self,
+        project_id: str = "",
+        since: str = "",
+        until: str = "",
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses = ["1 = 1"]
+        params: list[Any] = []
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        if since:
+            clauses.append("created_at >= ?")
+            params.append(since)
+        if until:
+            clauses.append("created_at <= ?")
+            params.append(until)
+        params.append(max(1, min(500, int(limit))))
+        with self._lock, self._connect() as conn:
+            qualified = [clause.replace("created_at", "r.created_at").replace("project_id", "r.project_id") for clause in clauses]
+            rows = conn.execute(
+                f"""
+                SELECT r.*, COALESCE(t.title, '') AS task_title
+                FROM runs r
+                LEFT JOIN tasks t ON t.id = r.task_id
+                WHERE {' AND '.join(qualified)}
+                ORDER BY r.created_at DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def run_stats(self, project_id: str = "", since: str = "", until: str = "") -> dict[str, Any]:
+        clauses = ["1 = 1"]
+        params: list[Any] = []
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        if since:
+            clauses.append("created_at >= ?")
+            params.append(since)
+        if until:
+            clauses.append("created_at <= ?")
+            params.append(until)
+        where = " AND ".join(clauses)
+        with self._lock, self._connect() as conn:
+            totals = conn.execute(
+                f"""
+                SELECT
+                    COUNT(*) AS runs,
+                    SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done_count,
+                    SUM(CASE WHEN status IN ('done', 'error', 'stopped') THEN 1 ELSE 0 END) AS finished,
+                    SUM(COALESCE(duration_ms, 0)) AS duration_ms,
+                    SUM(tokens_in) AS tokens_in,
+                    SUM(tokens_out) AS tokens_out,
+                    SUM(cost) AS cost
+                FROM runs
+                WHERE {where}
+                """,
+                params,
+            ).fetchone()
+            grouped = conn.execute(
+                f"""
+                SELECT project_id, project_name, engine, model,
+                       COUNT(*) AS runs,
+                       SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS done_count,
+                       SUM(CASE WHEN status IN ('done', 'error', 'stopped') THEN 1 ELSE 0 END) AS finished,
+                       SUM(COALESCE(duration_ms, 0)) AS duration_ms,
+                       SUM(tokens_in) AS tokens_in,
+                       SUM(tokens_out) AS tokens_out,
+                       SUM(cost) AS cost
+                FROM runs
+                WHERE {where}
+                GROUP BY project_id, project_name, engine, model
+                ORDER BY runs DESC, engine ASC
+                """,
+                params,
+            ).fetchall()
+        finished = int(totals["finished"] or 0)
+        done = int(totals["done_count"] or 0)
+        return {
+            "runs": int(totals["runs"] or 0),
+            "done": done,
+            "finished": finished,
+            "success_rate": (done / finished) if finished else None,
+            "duration_ms": int(totals["duration_ms"] or 0),
+            "tokens_in": totals["tokens_in"],
+            "tokens_out": totals["tokens_out"],
+            "cost": totals["cost"],
+            "by_engine": [dict(row) for row in grouped],
+        }
 
     def create_task(self, data: dict[str, Any]) -> dict[str, Any]:
         tid = f"task-{uuid.uuid4().hex[:8]}"

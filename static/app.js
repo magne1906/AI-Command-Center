@@ -2388,6 +2388,89 @@ async function openExternal(action) {
   }
 }
 
+function periodSince(days) {
+  const count = Number(days);
+  if (!count) return "";
+  return new Date(Date.now() - count * 86400000).toISOString();
+}
+
+function formatDuration(ms) {
+  if (ms === null || ms === undefined || ms === "") return "—";
+  const seconds = Number(ms) / 1000;
+  if (!Number.isFinite(seconds)) return "—";
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes}m ${Math.round(seconds % 60)}s`;
+}
+
+async function openRunHistory() {
+  document.getElementById("runsModal").classList.add("open");
+  await refreshRunHistory();
+}
+
+async function refreshRunHistory() {
+  const projectId = state.activeProjectId || "";
+  const since = periodSince(document.getElementById("runsPeriod").value);
+  const query = new URLSearchParams();
+  if (projectId) query.set("project_id", projectId);
+  if (since) query.set("since", since);
+  const suffix = query.toString() ? `?${query.toString()}` : "";
+  const stats = await api(`/api/runs/stats${suffix}`);
+  const listed = await api(`/api/runs${suffix}`);
+  const summary = document.getElementById("runsSummary");
+  const rate = stats.success_rate === null || stats.success_rate === undefined
+    ? "—"
+    : `${Math.round(stats.success_rate * 100)}%`;
+  const bits = [
+    [tr("Runs"), String(stats.runs || 0)],
+    [tr("Success rate"), rate],
+    [tr("Total time"), formatDuration(stats.duration_ms)],
+    [tr("Tokens in"), stats.tokens_in === null || stats.tokens_in === undefined ? "—" : String(stats.tokens_in)],
+    [tr("Tokens out"), stats.tokens_out === null || stats.tokens_out === undefined ? "—" : String(stats.tokens_out)],
+    [tr("Cost"), stats.cost === null || stats.cost === undefined ? "—" : String(stats.cost)],
+  ];
+  summary.innerHTML = bits
+    .map(([label, value]) => `<span><b>${escapeHtml(label)}</b> ${escapeHtml(value)}</span>`)
+    .join("");
+  const groups = document.getElementById("runsByEngine");
+  const rows = stats.by_engine || [];
+  groups.innerHTML = rows.length
+    ? rows
+        .map((row) => {
+          const name = [row.engine, row.model].filter(Boolean).join(" · ");
+          const groupRate = row.finished ? `${Math.round((row.done_count / row.finished) * 100)}%` : "—";
+          return `<div>${escapeHtml(name || tr("Unknown"))}: ${row.runs} · ${escapeHtml(groupRate)} · ${escapeHtml(formatDuration(row.duration_ms))}</div>`;
+        })
+        .join("")
+    : "";
+  const table = document.getElementById("runsTable");
+  const runs = listed.runs || [];
+  if (!runs.length) {
+    table.innerHTML = `<div style="color: var(--text-muted);">${escapeHtml(tr("No runs yet"))}</div>`;
+    return;
+  }
+  const head = ["Started", "Task", "Engine", "Model", "Status", "Duration", "Tokens in", "Tokens out", "Cost"]
+    .map((label) => `<th style="text-align:left; padding: 4px 8px;">${escapeHtml(tr(label))}</th>`)
+    .join("");
+  const body = runs
+    .map((run) => {
+      const cells = [
+        (run.started_at || run.created_at || "").replace("T", " ").slice(0, 19),
+        run.task_title || run.task_id,
+        run.engine,
+        run.model,
+        tr({ queued: "Queued", running: "Running", paused: "Paused", done: "Done", error: "Error", stopped: "Stopped" }[run.status] || run.status),
+        formatDuration(run.duration_ms),
+        run.tokens_in === null || run.tokens_in === undefined ? "—" : String(run.tokens_in),
+        run.tokens_out === null || run.tokens_out === undefined ? "—" : String(run.tokens_out),
+        run.cost === null || run.cost === undefined ? "—" : String(run.cost),
+      ];
+      return `<tr>${cells.map((cell) => `<td style="padding: 4px 8px;">${escapeHtml(cell)}</td>`).join("")}</tr>`;
+    })
+    .join("");
+  table.innerHTML = `<table style="width:100%; border-collapse: collapse; font-size: 12.5px;"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
 function closeModal(id) {
   if (id === "setupModal" && state.setupLocked) return;
   document.getElementById(id).classList.remove("open");

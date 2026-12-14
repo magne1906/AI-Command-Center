@@ -923,6 +923,15 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             raise HTTPException(status_code=404, detail=tr("Agent not found"))
         return {"ok": True}
 
+    # --- Runs ---
+    @app.get("/api/runs")
+    async def list_runs(project_id: str = "", since: str = "", until: str = "") -> dict[str, Any]:
+        return {"runs": db.list_runs(project_id=project_id, since=since, until=until)}
+
+    @app.get("/api/runs/stats")
+    async def runs_stats(project_id: str = "", since: str = "", until: str = "") -> dict[str, Any]:
+        return db.run_stats(project_id=project_id, since=since, until=until)
+
     # --- Tasks ---
     @app.get("/api/tasks")
     async def list_tasks(project_id: Optional[str] = None) -> list[dict[str, Any]]:
