@@ -9,12 +9,12 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .access_control import requires_access_key
+from .access_control import is_loopback_host, requires_access_key
+from .local_guard import LoginRateLimiter, host_is_allowed, needs_session_cookie, origin_is_allowed
 from .config import INSTALL_ENGINES, STATIC_DIR, AppSettings, get_lan_ips, read_install_choice
 from .project_guides import publish_project_guides
 from .fs_browse import is_hidden_service_dir, resolve_new_folder
@@ -280,6 +280,49 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
         return stored
 
     get_or_create_access_token()
+    login_limiter = LoginRateLimiter()
+
+    def get_or_create_session_secret() -> str:
+        stored = db.get_settings_dict().get("session_secret", "").strip()
+        if not stored:
+            stored = secrets.token_urlsafe(32)
+            db.set_settings({"session_secret": stored})
+        return stored
+
+    def extra_hosts() -> set[str]:
+        return set(get_lan_ips())
+
+    def stamp_session(response: Response) -> None:
+        response.set_cookie(
+            key="aicc_session",
+            value=get_or_create_session_secret(),
+            max_age=30 * 24 * 3600,
+            httponly=True,
+            samesite="strict",
+            path="/",
+        )
+
+    def stamp_access_cookie(response: Response, token: str) -> None:
+        response.set_cookie(
+            key="aicc_token",
+            value=token,
+            max_age=30 * 24 * 3600,
+            httponly=True,
+            samesite="strict",
+            path="/",
+        )
+        stamp_session(response)
+
+    def cors_headers(origin: str) -> dict[str, str]:
+        if not origin or not origin_is_allowed(origin, port=int(settings.port), extra_hosts=extra_hosts()):
+            return {}
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Access-Control-Allow-Headers": "Content-Type, X-AICC-Token, X-AICC-Lang",
+            "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+            "Vary": "Origin",
+        }
 
     def is_request_authorized(
         req_headers: Any,
@@ -297,13 +340,6 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
         )
         return bool(provided) and secrets.compare_digest(provided, expected)
 
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-
     @app.middleware("http")
     async def security_and_cache_middleware(request: Request, call_next: Any) -> Any:
         current_lang.set(
@@ -313,24 +349,62 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             )
         )
         path = request.url.path
+        method = request.method.upper()
+        host_header = request.headers.get("host", "")
+        origin = request.headers.get("origin", "")
+        client_host = request.client.host if request.client else ""
         q_token = request.query_params.get("token", "").strip()
+        allowed_extra = extra_hosts()
+        cors = cors_headers(origin)
+
+        def deny(status: int, detail: str) -> Response:
+            body = JSONResponse({"detail": detail}, status_code=status)
+            for key, value in cors.items():
+                body.headers[key] = value
+            return body
+
+        if not host_is_allowed(host_header, port=int(settings.port), extra_hosts=allowed_extra):
+            return deny(403, tr("This host is not allowed."))
+        if not origin_is_allowed(origin, port=int(settings.port), extra_hosts=allowed_extra):
+            return deny(403, tr("This origin is not allowed."))
+
+        if method == "OPTIONS":
+            return Response(status_code=204, headers=cors)
+
+        token_ok = bool(q_token) and secrets.compare_digest(q_token, get_or_create_access_token())
+        if token_ok and method == "GET" and path == "/":
+            response = RedirectResponse(url="/", status_code=302)
+            stamp_access_cookie(response, q_token)
+            for key, value in cors.items():
+                response.headers[key] = value
+            return response
+
+        if path == "/api/auth/login" and method == "POST":
+            if not login_limiter.allow(client_host or host_header or "unknown"):
+                return deny(429, tr("Too many login attempts. Wait a minute and try again."))
 
         if path not in ("/api/auth/login", "/favicon.ico"):
-            client_host = request.client.host if request.client else ""
-            if not is_request_authorized(request.headers, request.cookies, q_token, client_host):
+            if not is_request_authorized(request.headers, request.cookies, "", client_host):
                 if path == "/":
-                    return HTMLResponse(_render_remote_login_html(), status_code=401)
-                return JSONResponse({"detail": tr("An access key is required")}, status_code=401)
+                    page = HTMLResponse(_render_remote_login_html(), status_code=401)
+                    if is_loopback_host(client_host):
+                        stamp_session(page)
+                    return page
+                return deny(401, tr("An access key is required"))
+
+        if path != "/api/auth/login" and needs_session_cookie(method, client_host, host_header):
+            provided = request.cookies.get("aicc_session", "")
+            expected_session = get_or_create_session_secret()
+            if len(provided) != len(expected_session) or not secrets.compare_digest(provided, expected_session):
+                return deny(403, tr("A session cookie is required."))
 
         response = await call_next(request)
-        if q_token and secrets.compare_digest(q_token, get_or_create_access_token()):
-            response.set_cookie(
-                key="aicc_token",
-                value=q_token,
-                max_age=30 * 24 * 3600,
-                httponly=True,
-                samesite="lax",
-            )
+        if token_ok:
+            stamp_access_cookie(response, q_token)
+        elif path == "/" and method == "GET" and is_loopback_host(client_host):
+            stamp_session(response)
+        for key, value in cors.items():
+            response.headers[key] = value
         if path == "/" or path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
@@ -455,10 +529,11 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
     @app.post("/api/auth/login")
     async def auth_login(body: TokenLoginRequest) -> Response:
         expected = get_or_create_access_token()
-        if not body.token.strip() or not secrets.compare_digest(body.token.strip(), expected):
+        provided = body.token.strip()
+        if len(provided) != len(expected) or not secrets.compare_digest(provided, expected):
             raise HTTPException(status_code=401, detail=tr("Wrong access key"))
         resp = JSONResponse({"ok": True})
-        resp.set_cookie(key="aicc_token", value=expected, max_age=30 * 24 * 3600, httponly=True, samesite="lax")
+        stamp_access_cookie(resp, expected)
         return resp
 
     @app.get("/api/qr")
@@ -473,7 +548,7 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
         lan_ips = get_lan_ips()
         lan_entries = []
         for ip in lan_ips:
-            url = f"http://{ip}:{settings.port}/?token={token}"
+            url = f"http://{ip}:{settings.port}/"
             is_vpn = ip.startswith("100.")
             lan_entries.append(
                 {
@@ -485,7 +560,7 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             )
         t_status = tunnel_mgr.get_status()
         pub_url = t_status.get("public_url") or ""
-        auth_url = f"{pub_url}/?token={token}" if pub_url else ""
+        auth_url = pub_url or ""
         return {
             "local_url": f"http://127.0.0.1:{settings.port}",
             "lan_entries": lan_entries,
@@ -1051,9 +1126,11 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
-        q_tok = ws.query_params.get("token", "").strip()
         client_host = ws.client.host if ws.client else ""
-        if not is_request_authorized(ws.headers, ws.cookies, q_tok, client_host):
+        if not host_is_allowed(ws.headers.get("host", ""), port=int(settings.port), extra_hosts=extra_hosts()):
+            await ws.close(code=1008)
+            return
+        if not is_request_authorized(ws.headers, ws.cookies, "", client_host):
             await ws.close(code=1008)
             return
         await manager.connect_ws(ws)

@@ -63,7 +63,7 @@ python -m unittest discover -s tests -v
 - A card has a priority, an agent, working folders, and attached skills. A working folder can be the project root or a subfolder.
 - A live WebSocket log of the run: what the agent reads, writes, and asks.
 - Filter cards by engine.
-- From a phone on the same network, open the LAN address. The QR code in Settings includes the access key, so the phone can sign in. Localhost on this computer does not ask for the key.
+- From a phone on the same network, open the LAN address and type the access key once. The QR code does not contain the key. Localhost does not ask for the key: the board sets a session cookie so a page from another site cannot call the API.
 - Every other client, including Wi-Fi and Tailscale, must send the access key. WebSocket `/ws` uses the same rule. Settings has an explicit opt-in, **Trust devices on my LAN and Tailscale without the access key**, which turns that check off for private addresses only. Internet tunnels still require the key.
 - Cloudflare Quick Tunnel or ngrok can expose the board. A request from outside without the access key is rejected. The key is created locally and can be rotated.
 

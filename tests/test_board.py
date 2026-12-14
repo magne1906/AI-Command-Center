@@ -167,8 +167,10 @@ class BoardVerificationTests(unittest.IsolatedAsyncioTestCase):
         r_auth = await self.client.get(
             f"/?token={token}",
             headers={"Cf-Connecting-Ip": "203.0.113.10"},
+            follow_redirects=False,
         )
-        self.assertEqual(r_auth.status_code, 200)
+        self.assertEqual(r_auth.status_code, 302)
+        self.assertNotIn("token=", r_auth.headers["location"])
         self.assertIn("aicc_token", r_auth.cookies)
 
         # Verify OpenAI API / FreeLLMAPI agent creation & secret masking
