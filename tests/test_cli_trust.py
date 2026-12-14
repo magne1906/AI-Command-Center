@@ -87,12 +87,11 @@ class CursorTrustRunTests(unittest.IsolatedAsyncioTestCase):
             root = Path(raw)
             project = root / "app"
             project.mkdir()
-            binary = root / "cursor-agent"
-            binary.write_text(
+            binary = _executable_stub(
+                root / "cursor-agent",
                 "#!/bin/sh\nprintf '%s\\n' 'Workspace Trust Required'\nprintf '%s\\n' 'Pass --trust if you trust this directory'\nexit 1\n",
-                encoding="utf-8",
+                "@echo off\r\necho Workspace Trust Required\r\necho Pass --trust if you trust this directory\r\nexit /b 1\r\n",
             )
-            binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
 
             text, _session = await run_cli_engine(
                 engine="cursor",
@@ -120,11 +119,11 @@ class CursorTrustRunTests(unittest.IsolatedAsyncioTestCase):
             project.mkdir()
             home = root / "home"
             home.mkdir()
-            binary = root / "agy"
-            binary.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
-            previous = os.environ.get("HOME")
+            binary = _executable_stub(root / "agy", "#!/bin/sh\nexit 0\n", "@echo off\r\nexit /b 0\r\n")
+            previous_home = os.environ.get("HOME")
+            previous_profile = os.environ.get("USERPROFILE")
             os.environ["HOME"] = str(home)
+            os.environ["USERPROFILE"] = str(home)
             try:
                 text, _session = await run_cli_engine(
                     engine="antigravity",
@@ -142,13 +141,29 @@ class CursorTrustRunTests(unittest.IsolatedAsyncioTestCase):
                     register_pid=lambda _pid: None,
                 )
             finally:
-                if previous is None:
-                    os.environ.pop("HOME", None)
-                else:
-                    os.environ["HOME"] = previous
+                _restore_env("HOME", previous_home)
+                _restore_env("USERPROFILE", previous_profile)
             saved = json.loads((home / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8"))
         self.assertIn(str(project.resolve()), saved["trustedWorkspaces"])
         self.assertNotIn("not trusted", text.lower())
+
+
+def _executable_stub(path: Path, unix: str, windows: str) -> str:
+    """A shell script on Unix, a .cmd on Windows. CreateProcess cannot run a shebang file."""
+    if os.name == "nt":
+        target = path.with_suffix(".cmd")
+        target.write_text(windows, encoding="utf-8")
+        return str(target)
+    path.write_text(unix, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return str(path)
+
+
+def _restore_env(name: str, previous: str | None) -> None:
+    if previous is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = previous
 
 
 async def _noop(_kind, _data):

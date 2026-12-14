@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -266,12 +267,18 @@ class AskSnapshotStaysResponsiveTests(unittest.IsolatedAsyncioTestCase):
 
         real_read = PathCls.read_bytes
         state = {"on": False, "reads": 0}
+        folder = os.path.normcase(str(self.folder.resolve()))
 
         def slow_read(path_obj):
-            if state["on"] and self.folder in path_obj.parents:
-                state["reads"] += 1
-                if state["reads"] <= 80:
-                    time.sleep(0.012)
+            if state["on"]:
+                try:
+                    resolved = os.path.normcase(str(PathCls(path_obj).resolve()))
+                except OSError:
+                    resolved = ""
+                if resolved.startswith(folder + os.sep):
+                    state["reads"] += 1
+                    if state["reads"] <= 80:
+                        time.sleep(0.012)
             return real_read(path_obj)
 
         async def sample_api():

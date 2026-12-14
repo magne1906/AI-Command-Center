@@ -104,7 +104,9 @@ def _entry_from_batch_text(path: Path) -> Optional[list[str]]:
 
 
 def _expand_dp0(token: str, base: Path) -> Path:
-    expanded = re.sub(r"(?i)%~dp0", str(base) + os.sep, token)
+    # A replacement string would treat \U in C:\Users\... as a regex escape.
+    prefix = str(base) + os.sep
+    expanded = re.sub(r"(?i)%~dp0", lambda _match: prefix, token)
     return Path(expanded)
 
 
