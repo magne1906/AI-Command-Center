@@ -36,7 +36,9 @@ python -m pip install -r requirements.txt
 python main.py --open
 ```
 
-Double-clicking `start.bat` does the same thing. The board opens at `http://127.0.0.1:8765`. If that port is taken, the app picks the next free port and prints the address in the console.
+Double-click `start.bat` in that folder. It sets `AICC_SUPERVISED=1` and starts `python main.py --open`, which opens the browser once. The preferred port is `8765` (`AICC_PORT`, or `--port` when you pass one). `find_free_port` in `main.py` tries that port and then the next 24. The console prints the address that was actually bound, for example `AI Command Center … is running: http://127.0.0.1:8766`. When `8765` is already taken by another service, the board comes up on `8766`.
+
+After an update the process exits with code 75. `start.bat` starts `python main.py` again in the same window and does not open a second tab; the page that is already open reconnects. Any other exit code ends the loop and waits for a key. A `start.bat` window that was already open before this launcher was installed still needs one manual start. The next update restarts by itself.
 
 Check that Windows can see Python:
 
@@ -145,7 +147,7 @@ Secrets are not hard-coded. An empty value means "find the binary on this machin
 | Variable | Meaning |
 |---|---|
 | `AICC_HOST` | Server host, default `0.0.0.0` |
-| `AICC_PORT` | Port, default `8765` |
+| `AICC_PORT` | First port to try, default `8765`. If it is busy, `find_free_port` uses the next free port (`8766` when `8765` is taken). |
 | `LM_STUDIO_URL` | Base URL of the local model, default `http://127.0.0.1:8080/v1` |
 | `LM_STUDIO_API_KEY` | Key for the local server, if it requires one |
 | `QWEN_MODEL` | Model name, if the server does not report one |
@@ -162,9 +164,11 @@ Settings has **Updates**. The version comes from `app/version.py`. A git checkou
 
 A git checkout updates with `git fetch` and `git merge --ff-only` onto the configured branch (`main`). It refuses when tracked files have uncommitted changes, or when history has diverged. It does not stash, reset, or delete your commits. Untracked files are left alone. The checkout has to already be on that branch.
 
+After a successful install the board exits with code 75. `start.bat` (the window you launched) starts it again on the same host and the port chosen the same way as the first start. The open page waits and reloads. A start that was not made from `start.bat` still uses a separate helper process.
+
 A folder that is not a git checkout (a zip install) downloads the latest GitHub Release, or the zip of `main` if there is no release. For a private repository, put a GitHub token in Settings. Git checkouts use the git credentials already on the computer instead. Applying the zip replaces program files and leaves `data/` untouched (the database and `data/library`). The previous program files are copied to `data/updates/backup` so **Restore previous version** can put them back.
 
-Nothing is installed while an agent run is in progress. After a successful install, if `requirements.txt` changed, the board runs `pip install -r requirements.txt` and starts `main.py` again on the same port. The page reconnects and shows **Updated to …** with the commit subjects or the release notes.
+Nothing is installed while an agent run is in progress. If `requirements.txt` changed, the board runs `pip install -r requirements.txt` before it exits. The page then shows **Updated to …** with the commit subjects or the release notes.
 
 ## What stays out of git
 
