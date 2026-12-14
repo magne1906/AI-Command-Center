@@ -471,6 +471,7 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
                 "enabled_engines": install["enabled_engines"],
                 "enabled_qwen_models": install["enabled_qwen_models"],
                 "trust_lan": _trust_lan_enabled(db),
+                "concurrency": manager.concurrency_settings(),
             },
         }
 
@@ -616,8 +617,23 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             "antigravity_ls_address",
             "antigravity_csrf_token",
             "trust_lan",
+            "concurrency_local",
+            "concurrency_openai_api",
+            "concurrency_cursor",
+            "concurrency_claude",
+            "concurrency_codex",
+            "concurrency_antigravity",
+            "concurrency_custom_cli",
         }
-        clean = {k: str(v) for k, v in payload.items() if k in allowed_keys}
+        clean = {}
+        for key, value in payload.items():
+            if key not in allowed_keys:
+                continue
+            text = str(value)
+            if key.startswith("concurrency_"):
+                number = int(text) if text.strip().isdigit() else 1
+                text = str(max(1, min(8, number)))
+            clean[key] = text
         db.set_settings(clean)
         manager.refresh_settings_from_db()
         diag = await manager.get_diagnostics()
@@ -959,6 +975,11 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
                 status_code=409,
                 detail=tr("Resume or stop the paused run before moving the card."),
             )
+        if existing and existing.get("status") == "queued" and body.status not in (None, "queued"):
+            raise HTTPException(
+                status_code=409,
+                detail=tr("Cancel the queued run before moving the card."),
+            )
         updated = db.update_task(task_id, body.model_dump(exclude_none=True))
         if not updated:
             raise HTTPException(status_code=404, detail=tr("Task not found."))
@@ -1014,7 +1035,7 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
         target_agent = db.get_agent(body.target_agent_id)
         if not target_agent:
             raise HTTPException(status_code=404, detail=tr("Target agent not found"))
-        if manager.is_task_running(task_id):
+        if manager.is_task_running(task_id) or task.get("status") == "queued":
             raise HTTPException(status_code=400, detail=tr("Wait for the current run to finish, or stop it first"))
 
         new_perm = body.permission_mode or target_agent.get("permission_mode") or "ask_approval"
@@ -1127,6 +1148,10 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
     async def updates_dismiss() -> dict[str, Any]:
         db.set_settings({"update_notice": ""})
         return public_status(db, _update_root())
+
+    @app.on_event("startup")
+    async def _resume_queued_runs() -> None:
+        await manager.pump_queue()
 
     if auto_updates:
 
