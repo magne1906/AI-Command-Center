@@ -22,6 +22,55 @@ def resolve_safe_path(
     raise ValueError(tr("Path '{path}' is outside the allowed working folders.", path=relative_path))
 
 
+def _inside(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def board_library_roots(data_dir: Optional[str] = None) -> list[Path]:
+    """Built-in skills/roles/rules plus the user's library. Not the rest of data/."""
+    repo = Path(__file__).resolve().parent.parent
+    roots = [repo / "skills", repo / "roles", repo / "rules"]
+    if data_dir:
+        roots.append(Path(data_dir).resolve() / "library")
+    return roots
+
+
+def read_path_is_denied(candidate: Path, data_dir: Optional[str] = None) -> bool:
+    """The database, secrets, and the board's data directory are never readable."""
+    name = candidate.name
+    if name == ".env" or name.startswith(".env."):
+        return True
+    if name == "command_center.db":
+        return True
+    if not data_dir:
+        return False
+    data = Path(data_dir).resolve()
+    library = data / "library"
+    if _inside(candidate, data) and not _inside(candidate, library):
+        return True
+    return False
+
+
+def resolve_read_path(
+    project_root: str,
+    relative_path: str,
+    allowed_dirs: Optional[list[str]] = None,
+    data_dir: Optional[str] = None,
+) -> Path:
+    """Same roots as writes, plus the skills library. Secrets and data/ stay closed."""
+    root = Path(project_root).resolve()
+    raw = Path(relative_path)
+    candidate = raw.resolve() if raw.is_absolute() else (root / raw).resolve()
+    if read_path_is_denied(candidate, data_dir):
+        raise ValueError(tr("Path '{path}' is outside the allowed working folders.", path=relative_path))
+    roots = [Path(d).resolve() for d in (allowed_dirs if allowed_dirs else [project_root])]
+    roots.extend(board_library_roots(data_dir))
+    for allowed in roots:
+        if _inside(candidate, allowed):
+            return candidate
+    raise ValueError(tr("Path '{path}' is outside the allowed working folders.", path=relative_path))
+
+
 def get_git_overview(project_path: str) -> dict[str, Any]:
     root = Path(project_path)
     if not root.is_dir():

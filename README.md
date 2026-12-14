@@ -84,7 +84,7 @@ A Cursor run also passes `--trust` for the project folder you added, so print mo
 
 If a run dies while a card sits in **Waiting for approval** (the board was restarted, or the engine failed), Stop or a new run clears that card so it can be retried. The error text stays on the card.
 
-Local Qwen can list files, read them, search code, show `git diff`, write, replace a snippet, and run PowerShell. It will not open a path outside the task's working folders.
+Local Qwen and OpenAI-compatible tools can list files, read them, search code, show `git diff`, write, replace a snippet, and run PowerShell. Reads and writes stay inside the task's working folders, plus the skills, roles, and rules library. They will not read `.env` files, `command_center.db`, or the board's `data/` directory.
 
 ## Hand-off
 
