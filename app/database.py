@@ -346,6 +346,7 @@ class Database:
         d = dict(row)
         d["extra_dirs"] = _loads_list(d.pop("extra_dirs_json", "[]"))
         d["publish_guides"] = bool(int(d.get("publish_guides") or 0))
+        d["use_worktrees"] = bool(int(d.get("use_worktrees") or 0))
         d["folder_missing"] = not Path(d.get("path") or "").is_dir()
         return d
 
@@ -375,6 +376,7 @@ class Database:
         color: str = "#6366f1",
         extra_dirs: Optional[list[str]] = None,
         publish_guides: Optional[bool] = None,
+        use_worktrees: Optional[bool] = None,
     ) -> dict[str, Any]:
         from .project_guides import guides_default_on
 
@@ -382,13 +384,14 @@ class Database:
         now = utc_now()
         extra_json = json.dumps(extra_dirs or [], ensure_ascii=False)
         guides = guides_default_on(path) if publish_guides is None else bool(publish_guides)
+        trees = 1 if use_worktrees else 0
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO projects (id, name, path, extra_dirs_json, description, color, publish_guides, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO projects (id, name, path, extra_dirs_json, description, color, publish_guides, use_worktrees, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (pid, name.strip(), path.strip(), extra_json, description.strip(), color, 1 if guides else 0, now, now),
+                (pid, name.strip(), path.strip(), extra_json, description.strip(), color, 1 if guides else 0, trees, now, now),
             )
             conn.commit()
         return self.get_project(pid)  # type: ignore[return-value]
@@ -401,6 +404,8 @@ class Database:
                 updates["extra_dirs_json"] = json.dumps(v, ensure_ascii=False)
             elif k == "publish_guides" and v is not None:
                 updates["publish_guides"] = 1 if v else 0
+            elif k == "use_worktrees" and v is not None:
+                updates["use_worktrees"] = 1 if v else 0
             elif k in allowed and v is not None:
                 updates[k] = v
         if not updates:
@@ -996,6 +1001,8 @@ class Database:
             "exit_code",
             "error_summary",
             "snapshot_id",
+            "worktree_path",
+            "worktree_branch",
         }
         updates: dict[str, Any] = {}
         for key, value in fields.items():
@@ -1163,6 +1170,9 @@ class Database:
             "position",
             "active_run_id",
             "blocked_reason",
+            "worktree_path",
+            "worktree_branch",
+            "worktree_base",
         }
         updates: dict[str, Any] = {}
         for k, v in fields.items():

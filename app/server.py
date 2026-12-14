@@ -31,6 +31,7 @@ from .updater import (
 )
 from .database import Database, parse_skill_markdown
 from .git_tools import get_git_overview, launch_external_action
+from .worktrees import merge_into_working_branch, remove_task_worktree, worktree_diff_text
 from .i18n import current_lang, overlay_for_client, resolve_lang, tr
 from .qr_svg import generate_qr_svg
 from .runners.manager import RunManager
@@ -46,6 +47,7 @@ class ProjectCreate(BaseModel):
     description: str = ""
     color: str = "#6366f1"
     publish_guides: Optional[bool] = None
+    use_worktrees: Optional[bool] = None
 
 
 class ProjectUpdate(BaseModel):
@@ -55,6 +57,7 @@ class ProjectUpdate(BaseModel):
     description: Optional[str] = None
     color: Optional[str] = None
     publish_guides: Optional[bool] = None
+    use_worktrees: Optional[bool] = None
 
 
 class SkillCreate(BaseModel):
@@ -738,6 +741,7 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             body.color,
             body.extra_dirs,
             body.publish_guides,
+            body.use_worktrees,
         )
         if proj.get("publish_guides"):
             publish_project_guides(proj["path"], db.db_path.parent)
@@ -1021,6 +1025,59 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
             ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def _worktree_task(task_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        task = db.get_task(task_id)
+        if not task:
+            raise HTTPException(status_code=404, detail=tr("Task not found."))
+        if manager.is_task_running(task_id):
+            raise HTTPException(status_code=409, detail=tr("Wait for the current run to finish, or stop it first"))
+        if not task.get("worktree_branch"):
+            raise HTTPException(status_code=404, detail=tr("This card has no worktree."))
+        project = db.get_project(task["project_id"])
+        if not project:
+            raise HTTPException(status_code=404, detail=tr("The task's project was not found."))
+        return task, project
+
+    @app.get("/api/tasks/{task_id}/worktree")
+    async def task_worktree(task_id: str) -> dict[str, Any]:
+        task, project = _worktree_task(task_id)
+        return {
+            "path": task.get("worktree_path") or "",
+            "branch": task.get("worktree_branch") or "",
+            "base": task.get("worktree_base") or "",
+            "diff": worktree_diff_text(Path(project["path"]), task.get("worktree_branch") or ""),
+        }
+
+    @app.post("/api/tasks/{task_id}/worktree/merge")
+    async def merge_task_worktree(task_id: str) -> dict[str, Any]:
+        task, project = _worktree_task(task_id)
+        result = merge_into_working_branch(Path(project["path"]), task["worktree_branch"])
+        if result.get("ok") != "1":
+            raise HTTPException(status_code=409, detail=result.get("message") or tr("The merge has conflicts, so nothing was changed on the working branch."))
+        removed = remove_task_worktree(Path(project["path"]), task.get("worktree_path") or "", task["worktree_branch"])
+        updated = db.update_task(task_id, {"worktree_path": "", "worktree_branch": "", "worktree_base": ""})
+        note = db.add_message(
+            task_id,
+            "system",
+            result["message"] if removed.get("ok") == "1" else result["message"] + " " + removed.get("message", ""),
+            sender_name=tr("System"),
+        )
+        await manager.broadcast("message_added", {"task_id": task_id, "message": note})
+        await manager.broadcast("task_updated", {"task": updated})
+        return {"ok": True, "task": updated, "remove": removed}
+
+    @app.post("/api/tasks/{task_id}/worktree/reject")
+    async def reject_task_worktree(task_id: str) -> dict[str, Any]:
+        task, project = _worktree_task(task_id)
+        removed = remove_task_worktree(Path(project["path"]), task.get("worktree_path") or "", task["worktree_branch"])
+        if removed.get("ok") != "1":
+            raise HTTPException(status_code=409, detail=removed.get("message") or tr("Could not remove the worktree. A file may be locked."))
+        updated = db.update_task(task_id, {"worktree_path": "", "worktree_branch": "", "worktree_base": ""})
+        note = db.add_message(task_id, "system", tr("Worktree discarded."), sender_name=tr("System"))
+        await manager.broadcast("message_added", {"task_id": task_id, "message": note})
+        await manager.broadcast("task_updated", {"task": updated})
+        return {"ok": True, "task": updated}
 
     @app.post("/api/tasks/{task_id}/stop")
     async def stop_task(task_id: str) -> dict[str, Any]:

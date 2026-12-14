@@ -562,7 +562,27 @@ function renderProjects() {
     label.appendChild(document.createTextNode(" " + tr("Write skill files into this project")));
     pathEl.appendChild(document.createElement("br"));
     pathEl.appendChild(label);
+    const trees = document.createElement("label");
+    trees.className = "guide-toggle";
+    const treeBox = document.createElement("input");
+    treeBox.type = "checkbox";
+    treeBox.checked = Boolean(active.use_worktrees);
+    treeBox.onchange = () => toggleProjectWorktrees(active.id, treeBox.checked);
+    trees.appendChild(treeBox);
+    trees.appendChild(document.createTextNode(" " + tr("Give each run its own git worktree")));
+    pathEl.appendChild(document.createElement("br"));
+    pathEl.appendChild(trees);
   }
+}
+
+async function toggleProjectWorktrees(projectId, enabled) {
+  const updated = await api(`/api/projects/${projectId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ use_worktrees: enabled }),
+  });
+  const idx = state.projects.findIndex((item) => item.id === projectId);
+  if (idx >= 0) state.projects[idx] = updated;
+  renderProjects();
 }
 
 async function toggleProjectGuides(projectId, enabled) {
@@ -735,6 +755,7 @@ function renderBoard() {
           <span class="priority-tag prio-${t.priority}">${prioLabel}</span>
           ${isPaused ? `<span class="priority-tag">${escapeHtml(tr("Paused"))}</span>` : ""}
           ${isQueued ? `<span class="priority-tag">${escapeHtml(queueLabel)}</span>` : ""}
+          ${t.worktree_branch ? `<span class="priority-tag">${escapeHtml(tr("Worktree"))}</span>` : ""}
           ${missingBadge}
         </div>
         <div class="card-title">${escapeHtml(t.title)}</div>
@@ -1044,6 +1065,7 @@ function syncDrawerHeader() {
     }
   }
   const pauseMode = state.activeTaskDetail.pause_mode || "";
+  renderWorktreePanel(t);
   document.getElementById("runStateLabel").textContent = queued
     ? queueLabel
     : paused
@@ -1053,6 +1075,46 @@ function syncDrawerHeader() {
     : working
     ? tr("● The agent is working...")
     : tr("Ready to run (Ctrl+Enter)");
+}
+
+async function renderWorktreePanel(task) {
+  const panel = document.getElementById("worktreePanel");
+  if (!panel) return;
+  if (!task.worktree_branch) {
+    panel.style.display = "none";
+    panel.innerHTML = "";
+    return;
+  }
+  panel.style.display = "block";
+  let diff = "";
+  try {
+    const info = await api(`/api/tasks/${task.id}/worktree`);
+    if (state.activeTaskDetail?.task?.id !== task.id) return;
+    diff = info.diff || "";
+  } catch (err) {
+    diff = err.message;
+  }
+  panel.innerHTML = `
+    <div style="font-size: 13px; margin-bottom: 6px;"><b>${escapeHtml(tr("Worktree"))}</b> ${escapeHtml(task.worktree_branch)} → ${escapeHtml(task.worktree_base || "")}</div>
+    <pre style="white-space: pre-wrap; max-height: 180px; overflow: auto; font-size: 12px;">${escapeHtml(diff || tr("No changes against the working branch."))}</pre>
+    <div class="row-inline" style="margin-top: 8px;">
+      <button class="btn btn-sm btn-primary" type="button" id="btnMergeWorktree">${escapeHtml(tr("Merge into the working branch"))}</button>
+      <button class="btn btn-sm btn-danger" type="button" id="btnRejectWorktree">${escapeHtml(tr("Discard the worktree"))}</button>
+    </div>
+  `;
+  document.getElementById("btnMergeWorktree").onclick = () => settleWorktree(task.id, "merge");
+  document.getElementById("btnRejectWorktree").onclick = () => settleWorktree(task.id, "reject");
+}
+
+async function settleWorktree(taskId, action) {
+  try {
+    const updated = await api(`/api/tasks/${taskId}/worktree/${action}`, { method: "POST" });
+    if (state.activeTaskDetail) state.activeTaskDetail.task = updated.task;
+    syncDrawerHeader();
+    await loadTasks();
+  } catch (err) {
+    alert(err.message);
+  }
 }
 
 async function addDrawerWorkDir() {
@@ -1419,6 +1481,8 @@ function openProjectModal() {
   document.getElementById("projDesc").value = "";
   const guides = document.getElementById("projGuides");
   if (guides) guides.checked = false;
+  const trees = document.getElementById("projWorktrees");
+  if (trees) trees.checked = false;
   document.getElementById("projectModal").classList.add("open");
 }
 
@@ -1444,9 +1508,10 @@ async function submitNewProject() {
   }
   try {
     const publishGuides = Boolean(document.getElementById("projGuides")?.checked);
+    const useWorktrees = Boolean(document.getElementById("projWorktrees")?.checked);
     const proj = await api("/api/projects", {
       method: "POST",
-      body: JSON.stringify({ name, path, description, publish_guides: publishGuides }),
+      body: JSON.stringify({ name, path, description, publish_guides: publishGuides, use_worktrees: useWorktrees }),
     });
     state.projects.push(proj);
     closeModal("projectModal");

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def apply_migrations(conn: sqlite3.Connection, ensure_column) -> int:
@@ -24,6 +24,9 @@ def apply_migrations(conn: sqlite3.Connection, ensure_column) -> int:
     if version < 2:
         _migration_2_runs(conn)
         version = 2
+    if version < 3:
+        _migration_3_worktrees(conn, ensure_column)
+        version = 3
     conn.execute(
         """
         INSERT INTO schema_version (id, version) VALUES (1, ?)
@@ -76,3 +79,12 @@ def _migration_2_runs(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status, created_at);
         """
     )
+
+
+def _migration_3_worktrees(conn: sqlite3.Connection, ensure_column) -> None:
+    ensure_column(conn, "projects", "use_worktrees", "INTEGER NOT NULL DEFAULT 0")
+    ensure_column(conn, "tasks", "worktree_path", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(conn, "tasks", "worktree_branch", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(conn, "tasks", "worktree_base", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(conn, "runs", "worktree_path", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(conn, "runs", "worktree_branch", "TEXT NOT NULL DEFAULT ''")

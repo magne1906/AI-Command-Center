@@ -56,11 +56,18 @@ class InboxTests(unittest.IsolatedAsyncioTestCase):
             },
         )
         self.db.finish_run("run-err", "error", "disk full")
+        branched = await self._task("Merge me")
+        saved = self.db.update_task(
+            branched["id"],
+            {"status": "review", "worktree_branch": "aicc/task-demo", "worktree_base": "main", "worktree_path": "/tmp/wt"},
+        )
+        self.assertEqual(saved["worktree_branch"], "aicc/task-demo")
 
         inbox = (await self.client.get("/api/inbox")).json()
         kinds = {item["kind"] for item in inbox["items"]}
         self.assertIn("paused", kinds)
         self.assertIn("review", kinds)
+        self.assertIn("awaiting_merge", kinds)
         self.assertIn("approval", kinds)
         self.assertIn("error", kinds)
         self.assertEqual(inbox["count"], len(inbox["items"]))
