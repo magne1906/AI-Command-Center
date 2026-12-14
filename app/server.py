@@ -932,6 +932,11 @@ def create_app(db_path: Optional[Path] = None, auto_updates: bool = False) -> Fa
     async def runs_stats(project_id: str = "", since: str = "", until: str = "") -> dict[str, Any]:
         return db.run_stats(project_id=project_id, since=since, until=until)
 
+    @app.get("/api/inbox")
+    async def inbox() -> dict[str, Any]:
+        items = db.inbox_items()
+        return {"count": len(items), "items": items}
+
     # --- Tasks ---
     @app.get("/api/tasks")
     async def list_tasks(project_id: Optional[str] = None) -> list[dict[str, Any]]:
