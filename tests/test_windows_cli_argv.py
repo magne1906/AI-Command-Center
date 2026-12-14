@@ -115,3 +115,12 @@ class WindowsCursorArgvTests(unittest.TestCase):
         self.assertLess(agy.index("--output-format"), agy.index("-p"))
         self.assertLess(agy.index("--sandbox"), agy.index("-p"))
         self.assertNotIn("\n", subprocess.list2cmdline(argv[: argv.index(prompt)]))
+
+    def test_dp0_expansion_keeps_a_users_path(self) -> None:
+        from app.runners.win_launch import _expand_dp0
+
+        expanded = _expand_dp0("%~dp0cli.js", Path("C:\\Users\\runner\\AppData\\Local\\Temp\\shim"))
+        text = str(expanded)
+        self.assertIn("cli.js", text)
+        self.assertIn("Users", text)
+        self.assertNotIn("%~dp0", text)

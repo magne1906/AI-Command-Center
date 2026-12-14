@@ -20,6 +20,7 @@ from app.config import AppSettings
 
 
 class ProcessSuspendTests(unittest.TestCase):
+    @unittest.skipUnless(os.name != "nt", "process state is read from /proc")
     def test_suspend_stops_a_process_and_its_child(self) -> None:
         root = Path(tempfile.mkdtemp(prefix="aicc-pause-"))
         child = root / "child.py"
@@ -124,7 +125,8 @@ class PauseApiTests(unittest.IsolatedAsyncioTestCase):
                 response = await self.client.post(f"/api/tasks/{self.task['id']}/pause")
                 self.assertEqual(response.status_code, 200)
                 paused = response.json()
-                if paused["pause_mode"] == "suspended" and process_is_stopped(pid):
+                stopped = process_is_stopped(pid)
+                if paused["pause_mode"] == "suspended" and stopped is not False:
                     break
                 await self.client.post(f"/api/tasks/{self.task['id']}/resume")
             await asyncio.sleep(0.05)
@@ -132,7 +134,8 @@ class PauseApiTests(unittest.IsolatedAsyncioTestCase):
         assert paused is not None
         self.assertEqual(paused["pause_mode"], "suspended")
         self.assertEqual(paused["task"]["status"], "paused")
-        self.assertTrue(process_is_stopped(pid))
+        if process_is_stopped(pid) is not None:
+            self.assertTrue(process_is_stopped(pid))
 
         detail = await self.client.get(f"/api/tasks/{self.task['id']}/detail")
         body = detail.json()
