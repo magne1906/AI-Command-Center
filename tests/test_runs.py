@@ -36,27 +36,32 @@ class MigrationTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         path = Path(tmp.name) / "old.db"
         conn = sqlite3.connect(path)
-        conn.execute(
-            """
-            CREATE TABLE projects (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                path TEXT NOT NULL,
-                description TEXT NOT NULL DEFAULT '',
-                color TEXT NOT NULL DEFAULT '#6366f1',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+        try:
+            conn.execute(
+                """
+                CREATE TABLE projects (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    color TEXT NOT NULL DEFAULT '#6366f1',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
             )
-            """
-        )
-        conn.commit()
-        conn.close()
+            conn.commit()
+        finally:
+            conn.close()
         Database(path)
-        with sqlite3.connect(path) as conn:
-            conn.row_factory = sqlite3.Row
-            columns = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
-            version = conn.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()["version"]
-            runs = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runs'").fetchone()
+        check = sqlite3.connect(path)
+        try:
+            check.row_factory = sqlite3.Row
+            columns = {row["name"] for row in check.execute("PRAGMA table_info(projects)")}
+            version = check.execute("SELECT version FROM schema_version WHERE id = 1").fetchone()["version"]
+            runs = check.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'runs'").fetchone()
+        finally:
+            check.close()
         self.assertIn("publish_guides", columns)
         self.assertIn("extra_dirs_json", columns)
         self.assertEqual(version, SCHEMA_VERSION)
