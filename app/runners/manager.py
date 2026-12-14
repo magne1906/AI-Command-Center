@@ -51,6 +51,10 @@ class ActiveRun:
     project_key: str = ""
     engine_slot: str = ""
     write_capable: bool = True
+    isolated: bool = False
+    worktree_path: str = ""
+    worktree_branch: str = ""
+    worktree_base: str = ""
 
 
 class RunManager:
@@ -310,7 +314,7 @@ class RunManager:
 
     def _holders(self) -> list[SlotHolder]:
         return [
-            SlotHolder(run.project_key, run.engine_slot, run.write_capable)
+            SlotHolder(run.project_key, run.engine_slot, run.write_capable, run.isolated)
             for run in self._active_runs.values()
             if run.project_key
         ]
@@ -336,7 +340,10 @@ class RunManager:
                 self.settings.lm_studio_url,
             )
             write = is_write_capable(row.get("permission_mode") or "ask_approval")
-            if admits(holders, key, slot, write, limits):
+            from ..worktrees import can_isolate
+
+            isolated = can_isolate(project["path"], bool(project.get("use_worktrees")), write) if project else False
+            if admits(holders, key, slot, write, limits, isolated=isolated):
                 return row
             blocked.add(key)
         return None
@@ -411,6 +418,10 @@ class RunManager:
         slot = engine_slot(agent["engine"], agent.get("api_base_url") or "", self.settings.lm_studio_url)
         write = is_write_capable(perm_mode)
         from_queue = bool(queued_run_id)
+        from ..worktrees import WorktreeError, can_isolate, create_task_worktree, remap_work_dirs
+
+        isolate = can_isolate(project_path, bool(project.get("use_worktrees")), write)
+        worktree_info: Optional[dict[str, str]] = None
 
         async with self._schedule_lock:
             if task_id in self._active_runs:
@@ -421,10 +432,20 @@ class RunManager:
                 self._release_stuck_task(task_id, "")
                 task = self.db.get_task(task_id) or task
             run_id = queued_run_id or f"run-{uuid.uuid4().hex[:8]}"
-            if not admits(self._holders(), key, slot, write, self._limits()):
+            use_isolate = isolate and admits(self._holders(), key, slot, write, self._limits(), isolated=True)
+            if use_isolate:
+                try:
+                    worktree_info = create_task_worktree(Path(project_path), task_id, self.db.db_path.parent)
+                except WorktreeError:
+                    use_isolate = False
+                    worktree_info = None
+            if not admits(self._holders(), key, slot, write, self._limits(), isolated=use_isolate):
                 queued_task = self.db.enqueue_run(run_id, task_id, project["id"], key, prompt, agent["id"])
                 active = None
             else:
+                if worktree_info:
+                    work_dirs = remap_work_dirs(work_dirs, Path(project_path), Path(worktree_info["path"]))
+                    effective_project_path = worktree_info["path"]
                 queued_task = None
                 active = ActiveRun(
                     run_id=run_id,
@@ -433,6 +454,10 @@ class RunManager:
                     project_key=key,
                     engine_slot=slot,
                     write_capable=write,
+                    isolated=use_isolate,
+                    worktree_path=(worktree_info or {}).get("path", ""),
+                    worktree_branch=(worktree_info or {}).get("branch", ""),
+                    worktree_base=(worktree_info or {}).get("base", ""),
                 )
                 self._active_runs[task_id] = active
 
@@ -478,6 +503,11 @@ class RunManager:
             {"status": "in_progress", "active_run_id": run_id, "blocked_reason": ""},
         )
         self._remember_run(run_id, task, project, agent, "running", started=True)
+        if active.worktree_branch:
+            self.db.update_run(
+                run_id,
+                {"worktree_path": active.worktree_path, "worktree_branch": active.worktree_branch},
+            )
         await self.broadcast("task_updated", {"task": updated_task})
 
         async def _runner_coro() -> None:
@@ -616,12 +646,14 @@ class RunManager:
                 if agent.get("role") in ("architect", "seo", "marketer", "web_designer") and reply_text and not task.get("handoff_brief"):
                     update_fields["handoff_brief"] = reply_text[:6000]
 
+                self._commit_worktree(task_id)
                 done_task = self.db.update_task(task_id, update_fields)
                 self.db.finish_run(run_id, "done")
                 await self.broadcast("task_updated", {"task": done_task})
                 await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": True})
 
             except asyncio.CancelledError:
+                self._commit_worktree(task_id)
                 sys_msg = self.db.add_message(
                     task_id=task_id,
                     sender_type="system",
@@ -640,6 +672,7 @@ class RunManager:
                 await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": False})
 
             except Exception as exc:
+                self._commit_worktree(task_id)
                 self._release_stuck_task(task_id, "")
                 err_msg = self.db.add_message(
                     task_id=task_id,
@@ -658,11 +691,34 @@ class RunManager:
                 await self.broadcast("task_updated", {"task": failed_task})
                 await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": False, "error": str(exc)})
             finally:
+                finished = self._active_runs.get(task_id)
+                if finished and finished.worktree_branch:
+                    saved = self.db.update_task(
+                        task_id,
+                        {
+                            "worktree_path": finished.worktree_path,
+                            "worktree_branch": finished.worktree_branch,
+                            "worktree_base": finished.worktree_base,
+                        },
+                    )
+                    self.db.update_run(
+                        run_id,
+                        {"worktree_path": finished.worktree_path, "worktree_branch": finished.worktree_branch},
+                    )
+                    await self.broadcast("task_updated", {"task": saved})
                 self._active_runs.pop(task_id, None)
                 await self.pump_queue()
 
         active.asyncio_task = asyncio.create_task(_runner_coro())
         return {"run_id": run_id, "task": updated_task, "queued": False, "queue_position": 0}
+
+    def _commit_worktree(self, task_id: str) -> None:
+        run = self._active_runs.get(task_id)
+        if not run or not run.worktree_path:
+            return
+        from ..worktrees import commit_worktree_result
+
+        commit_worktree_result(Path(run.worktree_path), f"AI Command Center {run.run_id}")
 
     def is_task_paused(self, task_id: str) -> bool:
         active = self._active_runs.get(task_id)
