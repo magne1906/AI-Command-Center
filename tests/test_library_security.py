@@ -262,7 +262,8 @@ class AccessAndLibraryTests(unittest.IsolatedAsyncioTestCase):
         token = (await self.client.get("/api/remote-access")).json()["access_token"]
         remote = (await self.client.get("/api/remote-access")).json()
         if remote["lan_entries"]:
-            self.assertIn(f"token={token}", remote["lan_entries"][0]["url"])
+            self.assertNotIn("token=", remote["lan_entries"][0]["url"])
+            self.assertNotIn(token, remote["lan_entries"][0]["url"])
         allowed = await self.lan.get("/api/bootstrap", headers={"x-aicc-token": token})
         self.assertEqual(allowed.status_code, 200)
         proxied = await self.client.get("/api/bootstrap", headers={"x-forwarded-for": "203.0.113.10"})
@@ -281,7 +282,7 @@ class AccessAndLibraryTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(Exception):
                 with sync_client.websocket_connect("/ws", headers={"x-forwarded-for": "203.0.113.9"}):
                     pass
-            with sync_client.websocket_connect(f"/ws?token={token}", headers={"x-forwarded-for": "203.0.113.9"}) as socket:
+            with sync_client.websocket_connect("/ws", headers={"x-forwarded-for": "203.0.113.9", "x-aicc-token": token}) as socket:
                 socket.close()
 
     async def test_stuck_approval_can_be_stopped_and_retried_state(self) -> None:
