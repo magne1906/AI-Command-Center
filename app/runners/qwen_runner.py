@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Optional
 import httpx
 
 from ..api_client import ApiCallError, openai_auth_headers, open_stream_with_retry, request_with_retry
-from ..git_tools import get_git_overview, resolve_safe_path
+from ..git_tools import get_git_overview, read_path_is_denied, resolve_read_path, resolve_safe_path
 from ..i18n import translate_descriptions, tr
 
 IGNORED_DIRS = {
@@ -356,17 +356,15 @@ def _offline(url: str, error: str, kind: str) -> dict[str, Any]:
     }
 
 
-def _resolve_read_path(project_path: str, raw_path: str) -> Path:
-    p = Path(raw_path)
-    if p.is_absolute():
-        return p.resolve()
-    return (Path(project_path).resolve() / raw_path).resolve()
-
-
-def _exec_list_files(project_path: str, args: dict[str, Any]) -> str:
+def _exec_list_files(
+    project_path: str,
+    args: dict[str, Any],
+    allowed_dirs: Optional[list[str]] = None,
+    data_dir: str = "",
+) -> str:
     rel = str(args.get("path", ".") or ".")
     max_depth = max(1, min(4, int(args.get("max_depth", 2) or 2)))
-    target = _resolve_read_path(project_path, rel)
+    target = resolve_read_path(project_path, rel, allowed_dirs=allowed_dirs, data_dir=data_dir or None)
     root = target if Path(rel).is_absolute() and target.is_dir() else Path(project_path).resolve()
     if not target.exists():
         return tr("Path not found: {path}", path=rel)
@@ -383,7 +381,7 @@ def _exec_list_files(project_path: str, args: dict[str, Any]) -> str:
         except OSError:
             return
         for entry in entries:
-            if entry.name in IGNORED_DIRS:
+            if entry.name in IGNORED_DIRS or read_path_is_denied(entry, data_dir or None):
                 continue
             try:
                 rel_entry = entry.relative_to(root).as_posix()
@@ -402,11 +400,16 @@ def _exec_list_files(project_path: str, args: dict[str, Any]) -> str:
     return "\n".join(lines) if lines else tr("(folder is empty)")
 
 
-def _exec_read_file(project_path: str, args: dict[str, Any]) -> str:
+def _exec_read_file(
+    project_path: str,
+    args: dict[str, Any],
+    allowed_dirs: Optional[list[str]] = None,
+    data_dir: str = "",
+) -> str:
     rel = str(args.get("path", ""))
     start = max(1, int(args.get("start_line", 1) or 1))
     end = max(start, min(start + 220, int(args.get("end_line", start + 179) or (start + 179))))
-    target = _resolve_read_path(project_path, rel)
+    target = resolve_read_path(project_path, rel, allowed_dirs=allowed_dirs, data_dir=data_dir or None)
     if not target.is_file():
         return tr("File not found: {path}", path=rel)
     text = target.read_text(encoding="utf-8", errors="replace")
@@ -420,24 +423,35 @@ def _exec_read_file(project_path: str, args: dict[str, Any]) -> str:
     return out
 
 
-def _exec_search_code(project_path: str, args: dict[str, Any]) -> str:
+def _exec_search_code(
+    project_path: str,
+    args: dict[str, Any],
+    allowed_dirs: Optional[list[str]] = None,
+    data_dir: str = "",
+) -> str:
     query = str(args.get("query", "")).strip()
     pattern = str(args.get("file_pattern", "*") or "*")
     search_dir = str(args.get("path", ".") or ".")
     if not query:
         return tr("Empty search query.")
-    root = _resolve_read_path(project_path, search_dir)
+    root = resolve_read_path(project_path, search_dir, allowed_dirs=allowed_dirs, data_dir=data_dir or None)
     if not root.is_dir():
         return tr("Folder not found: {path}", path=search_dir)
     hits: list[str] = []
     q_lower = query.lower()
 
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in IGNORED_DIRS]
+        dirnames[:] = [
+            d
+            for d in dirnames
+            if d not in IGNORED_DIRS and not read_path_is_denied(Path(dirpath) / d, data_dir or None)
+        ]
         for fname in filenames:
             if not fnmatch.fnmatch(fname, pattern):
                 continue
             fpath = Path(dirpath) / fname
+            if read_path_is_denied(fpath, data_dir or None):
+                continue
             try:
                 if fpath.stat().st_size > 512_000:
                     continue
@@ -495,12 +509,16 @@ async def execute_qwen_tool(
                 + "\n\n"
                 + (record.get("instructions") or "")
             )
-        if tool_name == "list_files":
-            return await asyncio.to_thread(_exec_list_files, effective_root, args)
-        if tool_name == "read_file":
-            return await asyncio.to_thread(_exec_read_file, effective_root, args)
-        if tool_name == "search_code":
-            return await asyncio.to_thread(_exec_search_code, effective_root, args)
+        if tool_name in {"list_files", "read_file", "search_code"}:
+            runner = {
+                "list_files": _exec_list_files,
+                "read_file": _exec_read_file,
+                "search_code": _exec_search_code,
+            }[tool_name]
+            try:
+                return await asyncio.to_thread(runner, project_path, args, allowed_dirs, library_dir)
+            except ValueError as exc:
+                return str(exc)
         if tool_name == "git_diff":
             info = await asyncio.to_thread(get_git_overview, effective_root)
             if not info.get("is_git"):
