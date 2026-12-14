@@ -636,6 +636,17 @@
           </div>
         </div>
 
+        <div class="form-group" id="backupSection">
+          <label data-i18n="Backup">Backup</label>
+          <p class="field-hint" data-i18n="A zip of the database and the library. The database is copied while it is open. A daily backup keeps the newest copies.">A zip of the database and the library. The database is copied while it is open. A daily backup keeps the newest copies.</p>
+          <div class="row-inline">
+            <label for="setBackupKeep" data-i18n="Keep the last">Keep the last</label>
+            <input type="number" id="setBackupKeep" min="1" max="30" value="7" style="width: 70px;" />
+            <button class="btn" type="button" onclick="createBackup()" data-i18n="Create backup">Create backup</button>
+            <button class="btn" type="button" onclick="downloadDiagnostics()" data-i18n="Download diagnostics">Download diagnostics</button>
+          </div>
+          <div id="backupList" style="margin-top: 8px; font-size: 13px;"></div>
+        </div>
         <div class="form-group">
           <label data-i18n="Local Qwen server URL (PolyStrata :8080 / LM Studio :1234)">Local Qwen server URL (PolyStrata :8080 / LM Studio :1234)</label>
           <input type="text" id="setLmUrl" placeholder="http://127.0.0.1:8080/v1" />
@@ -758,6 +769,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=24"></script>
+  <script src="/static/app.js?v=25"></script>
 </body>
 </html>
