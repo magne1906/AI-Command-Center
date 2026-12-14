@@ -649,7 +649,9 @@ function renderBoard() {
   });
 
   COLUMNS.forEach((col) => {
-    const colTasks = filtered.filter((t) => t.status === col.id || (col.id === "in_progress" && t.status === "paused"));
+    const colTasks = filtered.filter(
+      (t) => t.status === col.id || (col.id === "in_progress" && (t.status === "paused" || t.status === "queued"))
+    );
     const colEl = document.createElement("div");
     colEl.className = "kanban-col";
     colEl.ondragover = (e) => {
@@ -687,13 +689,17 @@ function renderBoard() {
       const engine = ag ? ag.engine : "";
       const engineText = engineLabel(engine);
       const isPaused = t.status === "paused";
-      const isRunning = Boolean(t.active_run_id) && !isPaused;
+      const isQueued = t.status === "queued";
+      const isRunning = Boolean(t.active_run_id) && !isPaused && !isQueued;
       const needsAppr = t.status === "waiting_approval" || (t.pending_approvals || 0) > 0;
+      const queueLabel = isQueued
+        ? tr("In queue, #{n}").replace("{n}", String(t.queue_position || 1))
+        : "";
 
       const card = document.createElement("div");
       card.className =
-        "task-card" + (isRunning ? " running" : "") + (isPaused ? " paused" : "") + (needsAppr ? " needs-approval" : "");
-      card.draggable = !isPaused;
+        "task-card" + (isRunning ? " running" : "") + (isPaused ? " paused" : "") + (isQueued ? " queued" : "") + (needsAppr ? " needs-approval" : "");
+      card.draggable = !isPaused && !isQueued;
       card.ondragstart = (e) => e.dataTransfer.setData("text/plain", t.id);
       card.onclick = () => openTaskDrawer(t.id);
 
@@ -718,6 +724,7 @@ function renderBoard() {
           <span class="engine-tag engine-${engine}">${engineText}</span>
           <span class="priority-tag prio-${t.priority}">${prioLabel}</span>
           ${isPaused ? `<span class="priority-tag">${escapeHtml(tr("Paused"))}</span>` : ""}
+          ${isQueued ? `<span class="priority-tag">${escapeHtml(queueLabel)}</span>` : ""}
           ${missingBadge}
         </div>
         <div class="card-title">${escapeHtml(t.title)}</div>
@@ -935,11 +942,13 @@ function syncDrawerHeader() {
   const ag = getAgentById(t.agent_id);
   const proj = state.projects.find((p) => p.id === t.project_id);
   const paused = t.status === "paused" || Boolean(state.activeTaskDetail.is_paused);
+  const queued = t.status === "queued";
   const waiting = t.status === "waiting_approval";
-  const working = !paused && !waiting && (t.status === "in_progress" || Boolean(t.active_run_id) || state.activeTaskDetail.is_running);
+  const working = !paused && !waiting && !queued && (t.status === "in_progress" || Boolean(t.active_run_id) || state.activeTaskDetail.is_running);
+  const queueLabel = tr("In queue, #{n}").replace("{n}", String(t.queue_position || 1));
 
   document.getElementById("drawerTitle").value = t.title || "";
-  document.getElementById("drawerStatus").value = t.status === "paused" ? "in_progress" : (t.status || "todo");
+  document.getElementById("drawerStatus").value = t.status === "paused" || queued ? "in_progress" : (t.status || "todo");
   document.getElementById("drawerAgent").value = t.agent_id || "";
   document.getElementById("drawerPerm").value = t.permission_mode || "ask_approval";
   document.getElementById("drawerDescription").value = t.description || "";
@@ -1001,10 +1010,16 @@ function syncDrawerHeader() {
     ag?.skill_ids || []
   );
 
-  document.getElementById("btnStopRun").style.display = working || paused || waiting ? "inline-flex" : "none";
+  const stopBtn = document.getElementById("btnStopRun");
+  stopBtn.style.display = working || paused || waiting || queued ? "inline-flex" : "none";
+  stopBtn.textContent = queued ? tr("Cancel queue") : tr("Stop");
   const runBtn = document.getElementById("btnSendRun");
   if (runBtn) {
-    if (paused) {
+    if (queued) {
+      runBtn.disabled = true;
+      runBtn.textContent = queueLabel;
+      runBtn.onclick = null;
+    } else if (paused) {
       runBtn.disabled = false;
       runBtn.textContent = tr("Continue");
       runBtn.onclick = () => resumeActiveRun();
@@ -1019,7 +1034,9 @@ function syncDrawerHeader() {
     }
   }
   const pauseMode = state.activeTaskDetail.pause_mode || "";
-  document.getElementById("runStateLabel").textContent = paused
+  document.getElementById("runStateLabel").textContent = queued
+    ? queueLabel
+    : paused
     ? (pauseMode === "between_steps"
       ? tr("Paused between steps. This engine cannot freeze the model server; the current reply finishes, then the run waits.")
       : tr("Paused. The process is suspended."))
@@ -2194,6 +2211,18 @@ async function openSettingsModal() {
   document.getElementById("setCursorBin").value = s.cursor_agent_bin || "";
   document.getElementById("setClaudeBin").value = s.claude_bin || "";
   document.getElementById("setCodexBin").value = s.codex_bin || "";
+  const limits = s.concurrency || {};
+  const conc = (id, key, fallback) => {
+    const input = document.getElementById(id);
+    if (input) input.value = String(limits[key] || fallback);
+  };
+  conc("setConcLocal", "local", 1);
+  conc("setConcOpenai", "openai_api", 3);
+  conc("setConcCursor", "cursor", 2);
+  conc("setConcClaude", "claude", 2);
+  conc("setConcCodex", "codex", 2);
+  conc("setConcAgy", "antigravity", 2);
+  conc("setConcCustom", "custom_cli", 1);
   const langSelect = document.getElementById("setUiLanguage");
   if (langSelect) langSelect.value = document.documentElement.dataset.langChoice || "auto";
   const trustLan = document.getElementById("setTrustLan");
@@ -2329,6 +2358,13 @@ async function saveSettings() {
     claude_bin: document.getElementById("setClaudeBin").value.trim(),
     codex_bin: document.getElementById("setCodexBin").value.trim(),
     trust_lan: document.getElementById("setTrustLan") && document.getElementById("setTrustLan").checked ? "1" : "0",
+    concurrency_local: document.getElementById("setConcLocal").value,
+    concurrency_openai_api: document.getElementById("setConcOpenai").value,
+    concurrency_cursor: document.getElementById("setConcCursor").value,
+    concurrency_claude: document.getElementById("setConcClaude").value,
+    concurrency_codex: document.getElementById("setConcCodex").value,
+    concurrency_antigravity: document.getElementById("setConcAgy").value,
+    concurrency_custom_cli: document.getElementById("setConcCustom").value,
   };
   await api("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
   Object.assign(state.bootstrapSettings, payload);

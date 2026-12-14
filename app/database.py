@@ -201,9 +201,21 @@ class Database:
                     resolved_at TEXT NOT NULL DEFAULT ''
                 );
 
+                CREATE TABLE IF NOT EXISTS run_queue (
+                    id TEXT PRIMARY KEY,
+                    task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    project_id TEXT NOT NULL,
+                    project_key TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    agent_id TEXT NOT NULL DEFAULT '',
+                    seq INTEGER NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status, position);
                 CREATE INDEX IF NOT EXISTS idx_messages_task ON messages(task_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_approvals_task ON approvals(task_id, status);
+                CREATE INDEX IF NOT EXISTS idx_run_queue_seq ON run_queue(seq);
                 """
             )
 
@@ -780,7 +792,7 @@ class Database:
                     ORDER BY t.position ASC, t.updated_at DESC
                     """
                 ).fetchall()
-            return [self._deserialize_task(r) for r in rows]
+            return self._with_queue([self._deserialize_task(r) for r in rows])
 
     def get_task(self, task_id: str) -> Optional[dict[str, Any]]:
         with self._lock, self._connect() as conn:
@@ -794,7 +806,94 @@ class Database:
                 """,
                 (task_id,),
             ).fetchone()
-            return self._deserialize_task(row) if row else None
+            task = self._deserialize_task(row) if row else None
+            return self._with_queue([task])[0] if task else None
+
+    def _queue_positions(self) -> dict[str, int]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT task_id, project_key FROM run_queue ORDER BY seq ASC, created_at ASC"
+            ).fetchall()
+        counts: dict[str, int] = {}
+        positions: dict[str, int] = {}
+        for row in rows:
+            key = row["project_key"]
+            counts[key] = counts.get(key, 0) + 1
+            positions[row["task_id"]] = counts[key]
+        return positions
+
+    def _with_queue(self, tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        positions = self._queue_positions()
+        for task in tasks:
+            task["queue_position"] = positions.get(task["id"], 0)
+        return tasks
+
+    def list_queue(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT q.*, t.permission_mode, t.status AS task_status, a.engine, a.api_base_url
+                FROM run_queue q
+                JOIN tasks t ON t.id = q.task_id
+                LEFT JOIN agents a ON a.id = q.agent_id
+                ORDER BY q.seq ASC, q.created_at ASC
+                """
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def enqueue_run(
+        self,
+        run_id: str,
+        task_id: str,
+        project_id: str,
+        project_key: str,
+        prompt: str,
+        agent_id: str,
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            seq = conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM run_queue").fetchone()[0]
+            conn.execute(
+                """
+                INSERT INTO run_queue (id, task_id, project_id, project_key, prompt, agent_id, seq, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (run_id, task_id, project_id, project_key, prompt, agent_id, int(seq), now),
+            )
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'queued', active_run_id = ?, blocked_reason = '', updated_at = ?
+                WHERE id = ?
+                """,
+                (run_id, now, task_id),
+            )
+            conn.commit()
+        return self.get_task(task_id)  # type: ignore[return-value]
+
+    def delete_queue_row(self, run_id: str) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM run_queue WHERE id = ?", (run_id,))
+            conn.commit()
+
+    def cancel_queued_task(self, task_id: str) -> Optional[dict[str, Any]]:
+        now = utc_now()
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM run_queue WHERE task_id = ?", (task_id,))
+            if cur.rowcount:
+                conn.execute(
+                    """
+                    UPDATE tasks
+                    SET status = 'todo', active_run_id = '', blocked_reason = ?, updated_at = ?
+                    WHERE id = ? AND status = 'queued'
+                    """,
+                    ("Removed from the queue.", now, task_id),
+                )
+            conn.commit()
+            removed = cur.rowcount > 0
+        if not removed:
+            return None
+        return self.get_task(task_id)
 
     def create_task(self, data: dict[str, Any]) -> dict[str, Any]:
         tid = f"task-{uuid.uuid4().hex[:8]}"

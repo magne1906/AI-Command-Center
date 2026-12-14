@@ -88,6 +88,8 @@ If a run dies while a card sits in **Waiting for approval** (the board was resta
 
 Local Qwen and OpenAI-compatible tools can list files, read them, search code, show `git diff`, write, replace a snippet, and run PowerShell. Reads and writes stay inside the task's working folders, plus the skills, roles, and rules library. They will not read `.env` files, `command_center.db`, or the board's `data/` directory.
 
+Only one run that can edit or restore files holds a project folder at a time. The lock is the resolved project path, so two cards in that folder cannot overwrite each other or roll back each other's snapshot. Further runs wait in a FIFO queue and the card shows `In queue, #1`. They start on their own when the previous run finishes, fails, or is stopped. A paused run keeps the lock. Read-only runs may share the folder with other read-only runs. Each engine also has a concurrency cap in Settings: the local model (Qwen and any loopback OpenAI-compatible URL) defaults to 1, cloud engines default higher. The queue is stored in SQLite, so a board restart keeps the waiting cards and starts them when a slot is free. Stop on a queued card removes it from the queue.
+
 ## Hand-off
 
 An architect in read-only mode studies the project and writes a brief. In **Brief and hand-off**, one action sends that brief to the assignee — Cursor, Qwen, or another agent on the card. The hand-off skill requires a goal, a file list, edge cases, and a check you can actually run.

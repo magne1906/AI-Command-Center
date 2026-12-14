@@ -7,6 +7,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+from ..run_queue import (
+    SlotHolder,
+    admits,
+    concurrency_limits,
+    engine_slot,
+    is_write_capable,
+    project_key,
+)
+
 from fastapi import WebSocket
 
 from ..config import (
@@ -39,6 +48,9 @@ class ActiveRun:
     paused: bool = False
     pause_mode: str = ""
     suspended_pids: list[int] = field(default_factory=list)
+    project_key: str = ""
+    engine_slot: str = ""
+    write_capable: bool = True
 
 
 class RunManager:
@@ -49,6 +61,7 @@ class RunManager:
         self._active_runs: dict[str, ActiveRun] = {}
         self._approval_Waiters: dict[str, asyncio.Future[tuple[bool, str]]] = {}
         self._model_probe_cache: Optional[tuple[str, float, dict[str, Any]]] = None
+        self._schedule_lock = asyncio.Lock()
         self.recover_stuck_tasks()
 
     def refresh_settings_from_db(self) -> None:
@@ -272,10 +285,71 @@ class RunManager:
             msgs.append({"role": "user", "content": f"{context_header}\n\n{user_prompt}"})
         return msgs
 
-    async def start_run(self, task_id: str, prompt: str, override_agent_id: Optional[str] = None) -> dict[str, Any]:
+    def _holders(self) -> list[SlotHolder]:
+        return [
+            SlotHolder(run.project_key, run.engine_slot, run.write_capable)
+            for run in self._active_runs.values()
+            if run.project_key
+        ]
+
+    def _limits(self) -> dict[str, int]:
+        return concurrency_limits(self.db.get_settings_dict())
+
+    def concurrency_settings(self) -> dict[str, int]:
+        return self._limits()
+
+    def _first_startable_queue_row(self) -> Optional[dict[str, Any]]:
+        holders = self._holders()
+        limits = self._limits()
+        blocked: set[str] = set()
+        for row in self.db.list_queue():
+            project = self.db.get_project(row["project_id"])
+            key = project_key(project["path"]) if project and project.get("path") else row["project_key"]
+            if key in blocked:
+                continue
+            slot = engine_slot(
+                row.get("engine") or "",
+                row.get("api_base_url") or "",
+                self.settings.lm_studio_url,
+            )
+            write = is_write_capable(row.get("permission_mode") or "ask_approval")
+            if admits(holders, key, slot, write, limits):
+                return row
+            blocked.add(key)
+        return None
+
+    async def pump_queue(self) -> None:
+        """Start every queued run that can take a free project lock and engine slot."""
+        while True:
+            async with self._schedule_lock:
+                row = self._first_startable_queue_row()
+                if row is None:
+                    return
+                self.db.delete_queue_row(row["id"])
+                task_id = row["task_id"]
+                prompt = row["prompt"]
+                agent_id = row.get("agent_id") or None
+                run_id = row["id"]
+            try:
+                await self.start_run(task_id, prompt, agent_id, queued_run_id=run_id)
+            except Exception as exc:
+                current = self.db.get_task(task_id)
+                if current and current.get("status") == "queued" and task_id not in self._active_runs:
+                    failed = self.db.update_task(
+                        task_id,
+                        {"status": "todo", "active_run_id": "", "blocked_reason": str(exc)[:300]},
+                    )
+                    await self.broadcast("task_updated", {"task": failed})
+
+    async def start_run(
+        self,
+        task_id: str,
+        prompt: str,
+        override_agent_id: Optional[str] = None,
+        *,
+        queued_run_id: str = "",
+    ) -> dict[str, Any]:
         self.refresh_settings_from_db()
-        if task_id in self._active_runs:
-            raise ValueError(tr("An agent is already running on this task."))
 
         task = self.db.get_task(task_id)
         if not task:
@@ -309,32 +383,77 @@ class RunManager:
         if not Path(project_path).is_dir() and not (task.get("work_dirs") or agent.get("work_dirs")):
             raise FolderMissing(project_path)
         effective_project_path = project_path if Path(project_path).is_dir() else work_dirs[0]
+        key = project_key(effective_project_path)
+        perm_mode = task.get("permission_mode") or agent.get("permission_mode") or "ask_approval"
+        slot = engine_slot(agent["engine"], agent.get("api_base_url") or "", self.settings.lm_studio_url)
+        write = is_write_capable(perm_mode)
+        from_queue = bool(queued_run_id)
+
+        async with self._schedule_lock:
+            if task_id in self._active_runs:
+                raise ValueError(tr("An agent is already running on this task."))
+            if not from_queue and any(row["task_id"] == task_id for row in self.db.list_queue()):
+                raise ValueError(tr("This task is already in the queue."))
+            if task.get("status") == "waiting_approval":
+                self._release_stuck_task(task_id, "")
+                task = self.db.get_task(task_id) or task
+            run_id = queued_run_id or f"run-{uuid.uuid4().hex[:8]}"
+            if not admits(self._holders(), key, slot, write, self._limits()):
+                queued_task = self.db.enqueue_run(run_id, task_id, project["id"], key, prompt, agent["id"])
+                active = None
+            else:
+                queued_task = None
+                active = ActiveRun(
+                    run_id=run_id,
+                    task_id=task_id,
+                    engine=agent["engine"],
+                    project_key=key,
+                    engine_slot=slot,
+                    write_capable=write,
+                )
+                self._active_runs[task_id] = active
+
+        if queued_task is not None:
+            if not from_queue:
+                user_msg = self.db.add_message(
+                    task_id=task_id,
+                    sender_type="user",
+                    sender_name=tr("You"),
+                    content=prompt,
+                    run_id=run_id,
+                )
+                await self.broadcast("message_added", {"task_id": task_id, "message": user_msg})
+            await self.broadcast("task_updated", {"task": queued_task})
+            return {
+                "run_id": run_id,
+                "task": queued_task,
+                "queued": True,
+                "queue_position": queued_task.get("queue_position") or 0,
+            }
+
+        assert active is not None
         guide_block = ""
         if project.get("publish_guides"):
             publish_project_guides(effective_project_path, self.db.db_path.parent)
         else:
             guide_block = render_managed_block(self.db.db_path.parent, Path(effective_project_path))
         skills_block = self._build_skills_block(task, agent)
-        self._release_stuck_task(task_id, "") if task.get("status") == "waiting_approval" else None
 
-        run_id = f"run-{uuid.uuid4().hex[:8]}"
-        user_msg = self.db.add_message(
-            task_id=task_id,
-            sender_type="user",
-            sender_name=tr("You"),
-            content=prompt,
-            run_id=run_id,
-        )
-        await self.broadcast("message_added", {"task_id": task_id, "message": user_msg})
+        if not from_queue:
+            user_msg = self.db.add_message(
+                task_id=task_id,
+                sender_type="user",
+                sender_name=tr("You"),
+                content=prompt,
+                run_id=run_id,
+            )
+            await self.broadcast("message_added", {"task_id": task_id, "message": user_msg})
 
         updated_task = self.db.update_task(
             task_id,
             {"status": "in_progress", "active_run_id": run_id, "blocked_reason": ""},
         )
         await self.broadcast("task_updated", {"task": updated_task})
-
-        active = ActiveRun(run_id=run_id, task_id=task_id, engine=agent["engine"])
-        self._active_runs[task_id] = active
 
         async def _runner_coro() -> None:
             async def on_event(ev_type: str, data: dict[str, Any]) -> None:
@@ -506,9 +625,10 @@ class RunManager:
                 await self.broadcast("run_finished", {"task_id": task_id, "run_id": run_id, "ok": False, "error": str(exc)})
             finally:
                 self._active_runs.pop(task_id, None)
+                await self.pump_queue()
 
         active.asyncio_task = asyncio.create_task(_runner_coro())
-        return {"run_id": run_id, "task": updated_task}
+        return {"run_id": run_id, "task": updated_task, "queued": False, "queue_position": 0}
 
     def is_task_paused(self, task_id: str) -> bool:
         active = self._active_runs.get(task_id)
@@ -556,6 +676,21 @@ class RunManager:
     async def stop_run(self, task_id: str) -> bool:
         active = self._active_runs.get(task_id)
         if not active:
+            existing = self.db.get_task(task_id)
+            queued_run_id = (existing or {}).get("active_run_id") or ""
+            cancelled = self.db.cancel_queued_task(task_id)
+            if cancelled:
+                note = self.db.add_message(
+                    task_id,
+                    "system",
+                    tr("Removed from the queue."),
+                    sender_name=tr("System"),
+                    run_id=queued_run_id,
+                )
+                await self.broadcast("message_added", {"task_id": task_id, "message": note})
+                await self.broadcast("task_updated", {"task": cancelled})
+                await self.pump_queue()
+                return True
             task = self.db.get_task(task_id)
             if task and task.get("status") in ("waiting_approval", "in_progress", "paused"):
                 reason = tr("Stopped. You can run the task again.")
@@ -580,6 +715,10 @@ class RunManager:
 
         if active.asyncio_task and not active.asyncio_task.done():
             active.asyncio_task.cancel()
+            try:
+                await active.asyncio_task
+            except asyncio.CancelledError:
+                pass
         return True
 
     async def resolve_approval(self, approval_id: str, approved: bool, note: str = "") -> Optional[dict[str, Any]]:
