@@ -541,6 +541,28 @@ function renderProjects() {
   } else {
     pathEl.textContent = active ? active.path : "";
   }
+  if (active && !active.folder_missing) {
+    const label = document.createElement("label");
+    label.className = "guide-toggle";
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = Boolean(active.publish_guides);
+    box.onchange = () => toggleProjectGuides(active.id, box.checked);
+    label.appendChild(box);
+    label.appendChild(document.createTextNode(" " + tr("Write skill files into this project")));
+    pathEl.appendChild(document.createElement("br"));
+    pathEl.appendChild(label);
+  }
+}
+
+async function toggleProjectGuides(projectId, enabled) {
+  const updated = await api(`/api/projects/${projectId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ publish_guides: enabled }),
+  });
+  const idx = state.projects.findIndex((item) => item.id === projectId);
+  if (idx >= 0) state.projects[idx] = updated;
+  renderProjects();
 }
 
 function showBoardError(err) {
@@ -1368,6 +1390,8 @@ function openProjectModal() {
   document.getElementById("projName").value = "";
   document.getElementById("projPath").value = "";
   document.getElementById("projDesc").value = "";
+  const guides = document.getElementById("projGuides");
+  if (guides) guides.checked = false;
   document.getElementById("projectModal").classList.add("open");
 }
 
@@ -1392,9 +1416,10 @@ async function submitNewProject() {
     return;
   }
   try {
+    const publishGuides = Boolean(document.getElementById("projGuides")?.checked);
     const proj = await api("/api/projects", {
       method: "POST",
-      body: JSON.stringify({ name, path, description }),
+      body: JSON.stringify({ name, path, description, publish_guides: publishGuides }),
     });
     state.projects.push(proj);
     closeModal("projectModal");

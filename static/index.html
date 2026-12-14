@@ -310,6 +310,10 @@
           <label data-i18n="Description (optional)">Description (optional)</label>
           <input type="text" id="projDesc" placeholder="A short note about the project" data-i18n-placeholder="A short note about the project" />
         </div>
+        <div class="form-group">
+          <label><input type="checkbox" id="projGuides" /> <span data-i18n="Write skill files into this project">Write skill files into this project</span></label>
+          <div class="field-hint" data-i18n="Leave this off for a project that already has its own notes. The agent still receives the skill index in the prompt.">Leave this off for a project that already has its own notes. The agent still receives the skill index in the prompt.</div>
+        </div>
       </div>
       <div class="modal-footer">
         <button class="btn" onclick="closeModal('projectModal')" data-i18n="Cancel">Cancel</button>
@@ -719,6 +723,6 @@
   </div>
 
   <script src="/static/i18n.js?v=1"></script>
-  <script src="/static/app.js?v=21"></script>
+  <script src="/static/app.js?v=22"></script>
 </body>
 </html>

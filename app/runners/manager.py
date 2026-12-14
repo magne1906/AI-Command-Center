@@ -23,7 +23,7 @@ from ..git_tools import kill_process_tree_windows
 from ..i18n import localize_agent, reply_directive, tr
 from ..library import build_prompt_index
 from ..process_control import PauseGate, resume_process_tree, suspend_process_tree
-from ..project_guides import publish_project_guides
+from ..project_guides import publish_project_guides, render_managed_block
 from .cli_runners import run_cli_engine
 from .qwen_runner import fetch_lm_studio_models, run_qwen_agent
 
@@ -210,9 +210,12 @@ class RunManager:
         user_prompt: str,
         work_dirs: list[str],
         skills_block: str,
+        guide_block: str = "",
     ) -> str:
         agent = localize_agent(agent)
         parts: list[str] = [reply_directive()]
+        if guide_block:
+            parts.append(guide_block)
         if agent.get("system_prompt"):
             parts.append(tr("Role and instructions:") + "\n" + agent["system_prompt"])
         if skills_block:
@@ -306,7 +309,11 @@ class RunManager:
         if not Path(project_path).is_dir() and not (task.get("work_dirs") or agent.get("work_dirs")):
             raise FolderMissing(project_path)
         effective_project_path = project_path if Path(project_path).is_dir() else work_dirs[0]
-        publish_project_guides(effective_project_path, self.db.db_path.parent)
+        guide_block = ""
+        if project.get("publish_guides"):
+            publish_project_guides(effective_project_path, self.db.db_path.parent)
+        else:
+            guide_block = render_managed_block(self.db.db_path.parent, Path(effective_project_path))
         skills_block = self._build_skills_block(task, agent)
         self._release_stuck_task(task_id, "") if task.get("status") == "waiting_approval" else None
 
@@ -391,7 +398,10 @@ class RunManager:
                         api_key=custom_key or self.settings.lm_studio_api_key,
                         allow_url_fallbacks=not bool(custom_url),
                         model=qwen_model,
-                        system_prompt=reply_directive() + "\n\n" + (agent.get("system_prompt") or ""),
+                        system_prompt=reply_directive()
+                        + "\n\n"
+                        + (guide_block + "\n\n" if guide_block else "")
+                        + (agent.get("system_prompt") or ""),
                         conversation_messages=qwen_msgs,
                         project_path=effective_project_path,
                         work_dirs=work_dirs,
@@ -412,7 +422,7 @@ class RunManager:
                         "codex": self.settings.codex_bin,
                         "custom_cli": None,
                     }[engine]
-                    full_prompt = self._build_cli_prompt(task, agent, prompt, work_dirs, skills_block)
+                    full_prompt = self._build_cli_prompt(task, agent, prompt, work_dirs, skills_block, guide_block)
                     reply_text, new_session_id = await run_cli_engine(
                         engine=engine,
                         binary=binary,
