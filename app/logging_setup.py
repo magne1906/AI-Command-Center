@@ -7,6 +7,14 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 
+def close_logging() -> None:
+    """Close log files so a test can delete its data folder on Windows."""
+    logger = logging.getLogger("aicc")
+    for handler in list(logger.handlers):
+        handler.close()
+        logger.removeHandler(handler)
+
+
 def setup_logging(data_dir: Path) -> None:
     folder = data_dir / "logs"
     folder.mkdir(parents=True, exist_ok=True)

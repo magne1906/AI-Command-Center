@@ -67,6 +67,9 @@ class DiagnosticsApiTests(unittest.IsolatedAsyncioTestCase):
         if self.tmp.exists():
             import shutil
 
+            from app.logging_setup import close_logging
+
+            close_logging()
             shutil.rmtree(self.tmp)
         self.tmp.mkdir(parents=True)
         self.app = create_app(db_path=self.tmp / "board.db")

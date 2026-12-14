@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 
 from app.backup import build_diagnostics_zip, maybe_daily_backup, prune_backups, redact_settings
-from app.logging_setup import setup_logging
+from app.logging_setup import close_logging, setup_logging
 from app.server import create_app
 
 
@@ -84,6 +84,7 @@ class BackupUnitTests(unittest.TestCase):
         for handler in logging.getLogger("aicc").handlers:
             handler.flush()
         text = (data / "logs" / "aicc.log").read_text(encoding="utf-8")
+        close_logging()
         self.assertIn("backup test line", text)
 
 
